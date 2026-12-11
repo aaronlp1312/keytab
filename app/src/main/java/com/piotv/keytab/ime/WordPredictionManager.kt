@@ -10,6 +10,9 @@ import com.piotv.keytab.ime.KeyboardLanguage
 import com.piotv.keytab.ime.Languages
 import java.util.concurrent.Executor
 
+/** Anzahl gelesener Zeichen vor dem Cursor für den Wort-/Satz-Kontext. */
+private const val CONTEXT_CHARS = 16
+
 /**
  * Modul für Wortvorhersage.
  *
@@ -33,7 +36,7 @@ class WordPredictionManager(
      */
     private val personalizedProcessingAllowed: () -> Boolean = { true }
 ) {
-    /** Eingabe-Operationen, die der Service bereitstellt (kontextabhängig: App/Editor/Terminal). */
+    /** Eingabe-Operationen, die der Service bereitstellt (kontextabhängig: App/Editor). */
     interface InputOperations {
         fun deleteBefore(count: Int)
         /** Löscht via KEYCODE_DEL-Key-Events (Fallback für Felder ohne deleteSurroundingText). */
@@ -44,10 +47,29 @@ class WordPredictionManager(
         fun commitToApp(text: String)
     }
 
+    /**
+     * Die geladene Engine.
+     *
+     * `@Volatile` (N6): sie wird im I/O-Thread geschrieben (`loadEngine`) und
+     * auf dem Main-Thread gelesen (`onStartInputView`, `setEngine`-Pfade).
+     * Ohne Volatile war die Sichtbarkeit nur ueber den `mainHandler.post`-Pfad
+     * garantiert — ein direkter Lesezugriff konnte eine veraltete Engine sehen.
+     */
+    @Volatile
     var engine: SuggestionEngine? = null
         private set
-    private var engineLoading = false
     private var engineLanguage: String? = null
+
+    /**
+     * Laufende Nummer des letzten Ladeauftrags. Ein verspätet zurückkommender
+     * Ladevorgang (schneller Sprachwechsel: A angefragt, B angefragt, A fertig)
+     * darf die Engine von B nicht überschreiben — sonst stünde die Engine einer
+     * anderen Sprache unter dem neuen [engineLanguage] und die Vorschläge wären
+     * in der falschen Sprache. `@Volatile`, weil der Wert vom Main-Thread
+     * geschrieben und im I/O-Thread gelesen wird.
+     */
+    @Volatile
+    private var engineRequestId = 0
 
         var currentTypedWord = ""
         private set
@@ -70,34 +92,46 @@ class WordPredictionManager(
     fun loadEngine(language: KeyboardLanguage, forceReload: Boolean = false) {
         if (engine != null && !forceReload && language.code == engineLanguage) return
         engine = null
-        engineLoading = false
         engineLanguage = language.code
-        engineLoading = true
+        val requestId = ++engineRequestId
         ioExecutor.execute {
-            val words = mutableListOf<Pair<String, Int>>()
-            try {
-                context.assets.open(language.assetName).bufferedReader().useLines { lines ->
-                    for (line in lines) {
-                        val sp = line.trim().split(' ')
-                        if (sp.size == 2) {
-                            val f = sp[1].toIntOrNull() ?: continue
-                            words.add(sp[0] to f)
-                        }
-                    }
-                }
-            } catch (_: Exception) { /* Asset fehlt: nur gelernte Wörter */ }
-            val loaded = SuggestionEngine(words)
-            val saved = com.piotv.keytab.Prefs.of(context)
-                .getString(com.piotv.keytab.Prefs.KEY_USER_DICT, null)
-            if (saved != null) loaded.restoreUserDict(saved)
-            engine = loaded
-            engineLoading = false
-            mainHandler.post { onEngineReady?.invoke() }
+            val loaded = WordCorpusLoader.load(context, context.assets, language)
+            // Veraltete Antwort verwerfen (siehe [engineRequestId]).
+            //
+            // N6: Pruefen **und** Setzen unter demselben Lock — sonst konnte
+            // `releaseEngine()` (Main) zwischen der Pruefung und dem Setzen
+            // laufen und die gerade freigegebene Engine doch noch gesetzt
+            // werden (TOCTOU).
+            synchronized(engineLock) {
+                if (requestId != engineRequestId) return@execute
+                engine = loaded
+            }
+            mainHandler.post {
+                if (requestId == engineRequestId) onEngineReady?.invoke()
+            }
         }
     }
 
+    /** Lock fuer [engine]: schuetzt das Paar „Request pruefen / Engine setzen\". */
+    private val engineLock = Any()
+
     private var onEngineReady: (() -> Unit)? = null
     fun setOnEngineReady(callback: (() -> Unit)?) { onEngineReady = callback }
+
+    /**
+     * Gibt die geladene Engine frei (Speicherdruck, Tastatur versteckt). Der
+     * nächste [loadEngine]-Aufruf lädt sie neu; das gelernte Wörterbuch liegt in
+     * den Prefs und geht nicht verloren. Laufende Ladevorgänge werden verworfen.
+     */
+    fun releaseEngine() {
+        // N6: Unter demselben Lock wie das Setzen — so kann eine
+        // freigegebene Engine nicht doch noch gesetzt werden.
+        synchronized(engineLock) {
+            engine = null
+            engineLanguage = null
+            engineRequestId++
+        }
+    }
 
             /** Berechnet Vorschläge und aktualisiert die Leiste. */
     fun updateSuggestions(bar: View?, enabled: Boolean) {
@@ -112,7 +146,7 @@ class WordPredictionManager(
             bar.visibility = View.GONE
             return
         }
-        val contextBefore = inputOps.textBefore(16)
+        val contextBefore = inputOps.textBefore(CONTEXT_CHARS)
         // Snippet-Leiste: nur ausblasen, wenn **kein** Wort getippt wird
         // (sentenceStart ist strenger: typedWord != null → false).
         if (SuggestionEngine.sentenceStart(contextBefore, currentTypedWord)) {
@@ -132,8 +166,6 @@ class WordPredictionManager(
         val atSentenceStart = SuggestionEngine.isSentenceStartContext(
             contextBefore, currentTypedWord)
         val eng = engine
-        eng?.emojiEnabled = com.piotv.keytab.Prefs.of(context)
-            .getBoolean(com.piotv.keytab.Prefs.KEY_EMOJI_SUGGESTIONS, false)
         val list = if (eng == null) emptyList() else {
             try { eng.suggest(currentTypedWord, prevTypedWord, sentenceStart = atSentenceStart) }
             catch (_: Exception) { emptyList() }
@@ -150,11 +182,17 @@ class WordPredictionManager(
             if (sug == null) {
                 tv.visibility = View.INVISIBLE; tv.tag = null
                 tv.setTag(SuggestionEngine.SNIPPET_TAG, null)
+                tv.setTag(SuggestionEngine.EMOJI_TAG, null)
             } else {
                 tv.visibility = View.VISIBLE
                 tv.text = (eng?.matchCase(sug.word, currentTypedWord, sentenceStart = atSentenceStart)).orEmpty()
                 tv.tag = sug.word
+                // K1: Chip-Tags komplett räumen. Nur SNIPPET_TAG zu leeren ließ beim
+                // Wechsel vom Emoji-Katalog zurück zu Wort-Vorschlägen den alten
+                // EMOJI_TAG stehen — ein Chip-Tap fügte dann das Emoji statt des
+                // angezeigten Worts ein (onChipClick: EMOJI hat Vorrang).
                 tv.setTag(SuggestionEngine.SNIPPET_TAG, null)
+                tv.setTag(SuggestionEngine.EMOJI_TAG, null)
             }
         }
         currentSuggestions = list
@@ -168,6 +206,7 @@ class WordPredictionManager(
                 visibility = View.INVISIBLE
                 tag = null
                 setTag(SuggestionEngine.SNIPPET_TAG, null)
+                setTag(SuggestionEngine.EMOJI_TAG, null)
             }
         }
     }
@@ -186,10 +225,14 @@ class WordPredictionManager(
                 tv.visibility = View.INVISIBLE
                 tv.tag = null
                 tv.setTag(SuggestionEngine.SNIPPET_TAG, null)
+                tv.setTag(SuggestionEngine.EMOJI_TAG, null)
             } else {
                 tv.text = snip
                 tv.tag = null                          // Snippet: Kennzeichnung via SNIPPET_TAG
                 tv.setTag(SuggestionEngine.SNIPPET_TAG, snip)
+                // K1: EMOJI_TAG auch beim Snippet-Chip räumen — ein Rest-Tag
+                // würde den Chip-Tap als Emoji-Commit routen statt als Snippet.
+                tv.setTag(SuggestionEngine.EMOJI_TAG, null)
                 tv.visibility = View.VISIBLE
             }
         }
@@ -197,7 +240,7 @@ class WordPredictionManager(
     }
 
     /**
-     * Setzt einen Vorschlag ein (Editor/Terminal/App via inputOps).
+     * Setzt einen Vorschlag ein (Editor/App via inputOps).
      *
      * **Bugfix Verdopplung/Zerstörung:** Die Ersetzung wird über
      * [SuggestionReplaceLogic] entschieden und das Löschen **verifiziert**.
@@ -212,7 +255,7 @@ class WordPredictionManager(
             fun applySuggestion(word: String) {
         val typed = currentTypedWord
         val atSentenceStart = SuggestionEngine.isSentenceStartContext(
-            inputOps.textBefore(16), typed)
+            inputOps.textBefore(CONTEXT_CHARS), typed)
         val fullWord = engine?.matchCase(word, typed, sentenceStart = atSentenceStart) ?: word
         // Etwas weiter lesen als das Wort lang ist (NFC/NFD-Längen, siehe
         // SuggestionReplaceLogic.CONTEXT_PAD).
@@ -268,7 +311,7 @@ class WordPredictionManager(
     /**
      * Emoji aus dem Vorschlags-Leisten-Katalog einfügen (v0.11): bewusst KEIN
      * Wort-Lernen und keine Autokorrektur — Emojis gehören nicht ins User-
-     * Dictionary. Einfügen via [inputOps.insert] (App/Editor/Terminal-Routing,
+     * Dictionary. Einfügen via [inputOps.insert] (App/Editor-Routing,
      * wie bei den Wortvorschlägen) ohne Trailing-Space; danach Buffer-Reset,
      * damit Engine-State und Feld nicht desynchronisieren.
      */
@@ -286,9 +329,12 @@ class WordPredictionManager(
         currentTypedWord = currentTypedWord.dropLast(1).takeIf { it.isNotEmpty() }.orEmpty()
     }
 
+    /** Verwirft saemtlichen feldspezifischen Text-, Lern- und Anzeigezustand. */
     fun reset() {
         currentTypedWord = ""
         prevTypedWord = null
+        currentSuggestions = emptyList()
+        clearSuggestionViews()
     }
 
     /** Wort abgeschlossen (Space/Punkt/Enter): lernen + State reset. */
@@ -296,29 +342,6 @@ class WordPredictionManager(
         if (currentTypedWord.isEmpty()) return
         learnWord(prevTypedWord, currentTypedWord)
         currentTypedWord = ""
-    }
-
-    /**
-     * Aktive Autokorrektur beim Space (v0.9.1): Ist das getippte Wort ein
-     * offensichtlicher Tippfehler, wird es via [applySuggestion] durch den
-     * besten Wörterbuch-Kandidaten ersetzt (inkl. nachfolgendem Space).
-     *
-     * @return true, wenn korrigiert wurde (der Aufrufer committet dann KEINEN
-     *   zusätzlichen Space mehr), false wenn normal durchgelassen werden soll.
-     */
-    fun autoCorrectBeforeSpace(): Boolean {
-        // Optional in den Einstellungen (Default: an)
-        if (!com.piotv.keytab.Prefs.of(context)
-                .getBoolean(com.piotv.keytab.Prefs.KEY_AUTOCORRECT, true)
-        ) return false
-        // Harte Sicherheitsregel: in Passwort-/sensiblen Feldern wird nie
-        // korrigiert — ein Wörterbuchwort darf kein Passwort überschreiben.
-        if (!personalizedProcessingAllowed()) return false
-        val typed = currentTypedWord
-        if (typed.length < 3) return false
-        val corrected = engine?.autoCorrect(typed, prevTypedWord) ?: return false
-        applySuggestion(corrected)
-        return true
     }
 
     /**
@@ -341,10 +364,14 @@ class WordPredictionManager(
 
     private fun persistUserDict() {
         val eng = engine ?: return
-        val raw = eng.serializeUserDict()
+        // N3: Das Serialisieren (bis 500 Woerter + 2000 Bigramme, String-Aufbau)
+        // lief auf dem Aufruf-Thread = Main — bei **jedem** abgeschlossenen
+        // Wort. Das kostete beim Tippen spuerbar Frames. Jetzt passiert die
+        // komplette Aufbereitung im I/O-Executor; auf dem Main-Thread bleibt
+        // nur das (billige) Weitergreifen des Auftrags.
         ioExecutor.execute {
-            com.piotv.keytab.Prefs.of(context)
-                .edit().putString(com.piotv.keytab.Prefs.KEY_USER_DICT, raw).apply()
+            val raw = eng.serializeUserDict()
+            WordCorpusLoader.saveUserDict(context, raw)
         }
     }
 }

@@ -10,12 +10,16 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputConnection
 import android.widget.Button
 import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.piotv.keytab.R
 import java.util.concurrent.Executor
 
+private const val THEME_BUTTON_TEXT_SP = 14f
+
 /**
- * Baut den kompletten Keyboard-View auf (Phase 6, docs/REFACTORING_PLAN.md):
+ * Baut den kompletten Keyboard-View auf (Phase 6):
  * Themed-Context, Theme-Anwendung, Panel-Instanzen, Input-Router,
  * Wortvorhersage-Manager und Tasten-Skaler.
  *
@@ -33,6 +37,8 @@ class KeyboardViewFactory(private val deps: Deps) {
         fun configFile(): java.io.File
         fun commitText(text: String)
         fun commitToApp(text: String)
+        /** Tastatur (Vollbild-Modus) ein-/ausschalten. */
+        fun hideKeyboard()
         val isInputViewShown: Boolean
         /** Harte Sicherheitsregel: Passwort-/Sensibel-Feld? ([TrailLogic.isPersonalizedProcessingAllowed]). */
         fun isPersonalizedProcessingAllowed(): Boolean
@@ -41,6 +47,7 @@ class KeyboardViewFactory(private val deps: Deps) {
         fun selectEditor()
         val ioExecutor: Executor
         val mainHandler: Handler
+        val coroutineScope: CoroutineScope
         val suggestionViews: Array<TextView?>
         val baseLetters: MutableMap<Button, Char>
     }
@@ -50,7 +57,6 @@ class KeyboardViewFactory(private val deps: Deps) {
         val root: View,
         val fileManagerPanel: FileManagerPanel,
         val editorPanel: EditorPanel,
-        val terminalPanel: TerminalPanel,
         val clipboardPanel: ClipboardPanel,
         val snippetPanel: SnippetPanel,
         val router: InputRouter,
@@ -89,7 +95,7 @@ class KeyboardViewFactory(private val deps: Deps) {
         // sonst gilt die System-Night-Farbe (weiß) trotz Light-Override → weiß auf weiß
         themeBtn?.setTextColor(ContextCompat.getColor(cfgCtx, R.color.key_text))
         themeBtn?.typeface = Typeface.DEFAULT_BOLD
-        themeBtn?.textSize = 14f
+        themeBtn?.textSize = THEME_BUTTON_TEXT_SP
         // Theme-Verlauf + Farb-Overrides (aus den Theme-Einstellungen) anwenden
         ThemeApplier.apply(
             com.piotv.keytab.Prefs.of(ctx),
@@ -99,10 +105,14 @@ class KeyboardViewFactory(private val deps: Deps) {
         // Optionale Zahlenreihe aus den Einstellungen
         root.findViewById<View>(R.id.num_row)?.visibility =
             if (com.piotv.keytab.Prefs.of(ctx)
-                    .getBoolean(com.piotv.keytab.Prefs.KEY_NUM_ROW, false)) View.VISIBLE else View.GONE
-        val fileManager = FileManagerPanel(ctx, root, deps.ioExecutor, deps.mainHandler) { deps.commitText(it) }
+                    .getBoolean(com.piotv.keytab.Prefs.KEY_NUM_ROW, true)) View.VISIBLE else View.GONE
         val editor = EditorPanel(ctx, root, deps.ioExecutor, deps.mainHandler) { deps.commitToApp(it) }
-        val terminal = TerminalPanel(ctx, root, deps.mainHandler)
+val fileManager = FileManagerPanel(ctx, root, deps.ioExecutor, deps.mainHandler, FileManagerPanel.FileManagerCallbacks(
+    onOpenInEditor = { target -> deps.selectEditor(); editor.openTarget(target) },
+    onCommit = { deps.commitText(it) },
+    onMaximize = { deps.hideKeyboard() },
+    onSplitMode = { }
+))
         val snippets = SnippetPanel(
             ctx,
             deps.ioExecutor,
@@ -114,31 +124,12 @@ class KeyboardViewFactory(private val deps: Deps) {
             },
             onCommit = { deps.commitText(it) }
         )
-        val clipboard = ClipboardPanel(ctx, deps.ioExecutor, deps.mainHandler,
-            onCommit = { deps.commitToApp(it) },
-            canAutoCapture = { deps.isInputViewShown },
-            onAddToSnippet = { snippets.addFromClipboard(it) })
-        // Eingabe-Routing (Phase 2): Ziele App/Editor/Terminal hinter einem Router;
-        // die editorActive/terminalActive-Verzweigungsketten entfallen damit.
-        val router = InputRouter(
-            AppInputTarget(
-                connection = { deps.currentInputConnection() },
-                sendKey = { deps.sendKeyEvents(it) }),
-            EditorInputTarget(editor),
-            TerminalInputTarget(terminal))
+        val clipboard = createClipboard(ctx, snippets)
+        // Eingabe-Routing für App und Editor.
+        val router = createRouter(editor)
         // Aktive Sprache aus den Einstellungen übernehmen (wirkt beim nächsten Öffnen)
         val language = com.piotv.keytab.MainActivity.activeLanguage(ctx)
-        val predictionManager = WordPredictionManager(
-            ctx, deps.ioExecutor, deps.mainHandler, deps.suggestionViews,
-            inputOps = object : WordPredictionManager.InputOperations {
-                override fun deleteBefore(count: Int) = router.deleteBefore(count)
-                override fun deleteBeforeKeys(count: Int) = router.deleteBeforeKeys(count)
-                override fun textBefore(count: Int): String = router.textBefore(count)
-                override fun insert(text: String) = router.insert(text)
-                override fun commitToApp(text: String) = deps.commitToApp(text)
-            },
-            personalizedProcessingAllowed = { deps.isPersonalizedProcessingAllowed() }
-        )
+        val predictionManager = createPredictionManager(ctx, router)
         val keyScaler = DynamicKeyScaler(deps.baseLetters)
         // Generelles Tasten-Animationssystem (v0.9.7): LayoutTransition auf
         // dem abc-Container — jede Platzänderung (Extra-Keys-Zeile ein/aus,
@@ -149,9 +140,48 @@ class KeyboardViewFactory(private val deps: Deps) {
         // View-Hierarchie deaktivieren (sonst werden vergrößerte Tasten an den
         // Container-Grenzen abgeschnitten).
         disableClipping(root)
-        return Result(root, fileManager, editor, terminal, clipboard, snippets,
+        return Result(root, fileManager, editor, clipboard, snippets,
             router, predictionManager, keyScaler, language)
     }
+
+    private fun createClipboard(
+        context: Context,
+        snippets: SnippetPanel
+    ): ClipboardPanel = ClipboardPanel(
+        context, deps.mainHandler, deps.coroutineScope,
+        ClipboardPanel.Callbacks(
+            onCommit = { deps.commitToApp(it) },
+            // Weder im Hintergrund noch in Passwort-/No-Learning-Feldern lesen.
+            canAutoCapture = {
+                deps.isInputViewShown && deps.isPersonalizedProcessingAllowed()
+            },
+            onAddToSnippet = { snippets.addFromClipboard(it) },
+            onError = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+        )
+    )
+
+    private fun createRouter(editor: EditorPanel): InputRouter =
+        InputRouter(
+            AppInputTarget(
+                connection = { deps.currentInputConnection() },
+                sendKey = { deps.sendKeyEvents(it) }),
+            EditorInputTarget(editor)
+        )
+
+    private fun createPredictionManager(
+        context: Context,
+        router: InputRouter
+    ): WordPredictionManager = WordPredictionManager(
+        context, deps.ioExecutor, deps.mainHandler, deps.suggestionViews,
+        inputOps = object : WordPredictionManager.InputOperations {
+            override fun deleteBefore(count: Int) = router.deleteBefore(count)
+            override fun deleteBeforeKeys(count: Int) = router.deleteBeforeKeys(count)
+            override fun textBefore(count: Int): String = router.textBefore(count)
+            override fun insert(text: String) = router.insert(text)
+            override fun commitToApp(text: String) = deps.commitToApp(text)
+        },
+        personalizedProcessingAllowed = { deps.isPersonalizedProcessingAllowed() }
+    )
 
     private fun disableClipping(v: View?) {
         var cur: View? = v

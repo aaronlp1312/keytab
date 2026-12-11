@@ -2,7 +2,6 @@ package com.piotv.keytab.ime
 
 import android.content.SharedPreferences
 import android.graphics.drawable.GradientDrawable
-import com.piotv.keytab.R
 
 /**
  * Theme-Einstellungen (Long-Press auf Mond/Sonne):
@@ -11,7 +10,14 @@ import com.piotv.keytab.R
  *   als ARGB inkl. Alpha (Alpha-Slider im [ThemeSettingsPanel]).
  * Verlauf ist aktiv, sobald beide Farben gesetzt sind; Farben gelten als
  * Override über den Theme-Ressourcen (Default = Werte aus colors.xml).
+ *
+ * `@Suppress("TooManyFunctions")` ist bewusst und begründet: der Zugriff liegt
+ * absichtlich gebündelt an einer Stelle (Pref-Keys, Farb-Overrides, Verlauf,
+ * Trail, Export/Import). detekts Schwelle liegt bei 20 Funktionen, hier sind es
+ * 32 (29.10.2026). Ein Aufteilen wäre ein eigener Umbau (mit Testanpassungen) —
+ * die Baseline bleibt leer, deshalb steht die Ausnahme sichtbar im Code.
  */
+@Suppress("TooManyFunctions")
 object ThemePrefs {
 
     // ---------- Pref-Keys ----------
@@ -29,24 +35,31 @@ object ThemePrefs {
     const val GRADIENT_INVERT = "invert"
     const val GRADIENT_RADIAL = "radial"
 
-    private const val PREFIX_DARK = "theme_dark_"
-    private const val PREFIX_LIGHT = "theme_light_"
-    const val KIND_BG = "bg"
-    const val KIND_KEY = "key"
-    const val KIND_HL = "hl"
-    const val KIND_TEXT = "text"
-    /** Farb-Art der Hervorhebung der wahrscheinlichsten nächsten Taste. */
-    const val KIND_LIKELY = "gaming"
-    /** Farbe des Tippspur-Effekts (Trail der zuletzt geklickten Taste). */
-    const val KIND_TRAIL = "trail"
-    /** Farbe der Swipe-Pfad-Knoten (Schaltplan-Preview + Swipe-Eingabe). */
-    const val KIND_SWIPE = "swipe"
-    /** Farbe der Swipe-Pfad-Kanten (Verbindungslinien zwischen Prognose-Tasten). */
-    const val KIND_SWIPE_EDGE = "swipe_edge"
-    /** Gradient-Farbe 1 (über dem Farbkreis auswählbar). */
-    const val KIND_GRADIENT1 = "gradient1"
-    /** Gradient-Farb 2 (über dem Farbkreis auswählbar). */
-    const val KIND_GRADIENT2 = "gradient2"
+    // ---------- Radialer Verlauf ----------
+    // Der Lichtpunkt sitzt bewusst oben statt mittig: der Verlauf soll wie eine
+    // von oben einfallende Beleuchtung wirken, nicht wie eine Kugel in der
+    // Tastaturmitte. [RADIAL_RADIUS_FACTOR] skaliert die Display-Breite, weil
+    // der Root beim ersten Aufruf noch nicht gemessen ist.
+    /** X-Position des Lichtpunkts (0.5 = Mitte). */
+    const val RADIAL_CENTER_X = 0.5f
+
+    /** Y-Position des Lichtpunkts (0.15 = deutlich oben). */
+    const val RADIAL_CENTER_Y = 0.15f
+
+    /** Radius als Anteil der übergebenen Breite. */
+    const val RADIAL_RADIUS_FACTOR = 0.75f
+
+    // ---------- Farb-Arten (Definition in [ThemeColorResolver]) ----------
+    const val KIND_BG = ThemeColorResolver.KIND_BG
+    const val KIND_KEY = ThemeColorResolver.KIND_KEY
+    const val KIND_HL = ThemeColorResolver.KIND_HL
+    const val KIND_TEXT = ThemeColorResolver.KIND_TEXT
+    const val KIND_LIKELY = ThemeColorResolver.KIND_LIKELY
+    /** Alter on-disk-Name der Likely-Farbe — nur Lesen/Migration ([ThemeColorResolver.KIND_LIKELY_LEGACY]). */
+    const val KIND_LIKELY_LEGACY = ThemeColorResolver.KIND_LIKELY_LEGACY
+    const val KIND_TRAIL = ThemeColorResolver.KIND_TRAIL
+    const val KIND_GRADIENT1 = ThemeColorResolver.KIND_GRADIENT1
+    const val KIND_GRADIENT2 = ThemeColorResolver.KIND_GRADIENT2
 
     // ---------- Trail-Effekt (Tippspur) ----------
     /** Trail-Effekt an/aus. */
@@ -61,13 +74,69 @@ object ThemePrefs {
     const val KEY_TRAIL_ACCEPTED_COLOR = "trail_accepted_color"
 
     // ---------- Likely Highlighting (Theme-Einstellungen) ----------
-    /** Farbe der wahrscheinlichsten nächsten Taste („likely highlight"). */
-    const val KEY_LIKELY = "gaming_mode"
-    /** Zufriedenstellender Puls-Effekt, wenn die Wahrscheinlichkeit erreicht ist. */
-    const val KEY_LIKELY_EFFECT = "gaming_effect"
+    /**
+     * Farbe der wahrscheinlichsten nächsten Taste („likely highlight").
+     *
+     * Der frühere Puls-Effekt-Schalter (`gaming_effect`) ist in v0.18 entfallen —
+     * er war unerreichbarer Code (siehe `SuggestionController.updateLikelyKeys`).
+     * Ein evtl. noch gespeicherter Wert wird ignoriert und beim Theme-Reset
+     * entfernt.
+     */
+    const val KEY_LIKELY = "likely"
+    /**
+     * Alter on-disk-Name des Likely-Schalters (Versionen ≤ v0.9.6, umbenannt am
+     * 15.09.2026). Fehlbenennung: hervorgehoben wird die wahrscheinlichste nächste
+     * Taste, „Gaming" war nie gemeint. Wird beim Lesen migriert.
+     */
+    const val KEY_LIKELY_LEGACY = "gaming_mode"
+    /** Rest des in v0.18 entfernten Puls-Effekts — alter on-disk-Name, wird beim Lesen entfernt. */
+    const val KEY_LIKELY_EFFECT_LEGACY = "gaming_effect"
+    const val KEY_SUGGESTIONS = "suggestions"
 
-    fun likelyHighlighting(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_LIKELY, false)
-    fun likelyEffect(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_LIKELY_EFFECT, true)
+    /**
+     * Likely-Highlighting. Standard **an** (Nutzer-Standard).
+     *
+     * Migriert dabei die alten on-disk-Namen (siehe [migrateLegacyNames]). Das
+     * passiert hier, weil der IME diesen Schalter vor dem Lesen der Likely-Farbe
+     * abfragt ([SuggestionController]) — damit ist die Umbenennung erledigt,
+     * bevor die Farbe gelesen wird.
+     */
+    fun likelyHighlighting(prefs: SharedPreferences): Boolean {
+        migrateLegacyNames(prefs)
+        return prefs.getBoolean(KEY_LIKELY, true)
+    }
+
+    /**
+     * Einmalige Umbenennung der alten on-disk-Namen aus Versionen ≤ v0.9.6.
+     *
+     * Alle drei Namen waren Fehlbenennungen — gemeint war nie ein Spiel-Thema,
+     * sondern die Hervorhebung der wahrscheinlichsten nächsten Taste:
+     * - `gaming_mode` → [KEY_LIKELY]
+     * - `gaming_effect` → ersatzlos (der Schalter selbst entfiel in v0.18)
+     * - `theme_dark_gaming` / `theme_light_gaming` → `theme_*_likely`
+     *
+     * Idempotent und ohne Schreibzugriff, wenn nichts zu tun ist: jeder Zweig
+     * beginnt mit einem `contains`-Test, also kein Datei-I/O im Hot-Path.
+     */
+    fun migrateLegacyNames(prefs: SharedPreferences) {
+        var edit: SharedPreferences.Editor? = null
+        if (prefs.contains(KEY_LIKELY_LEGACY)) {
+            val legacy = prefs.getBoolean(KEY_LIKELY_LEGACY, true)
+            edit = (edit ?: prefs.edit()).remove(KEY_LIKELY_LEGACY).putBoolean(KEY_LIKELY, legacy)
+        }
+        if (prefs.contains(KEY_LIKELY_EFFECT_LEGACY)) {
+            edit = (edit ?: prefs.edit()).remove(KEY_LIKELY_EFFECT_LEGACY)
+        }
+        for (dark in listOf(true, false)) {
+            val old = colorKey(dark, KIND_LIKELY_LEGACY)
+            if (!prefs.contains(old)) continue
+            val current = colorKey(dark, KIND_LIKELY)
+            val e = edit ?: prefs.edit()
+            if (!prefs.contains(current)) e.putInt(current, prefs.getInt(old, 0))
+            edit = e.remove(old)
+        }
+        edit?.apply()
+    }
 
     // ---------- Trail-Effekt (Tippspur) ----------
     /** Trail-Effekt an/aus. Default: false (aus). */
@@ -90,20 +159,7 @@ object ThemePrefs {
     fun trailColorWithAlpha(prefs: SharedPreferences, step: Int, maxSteps: Int): Int =
         withAlpha(trailColor(prefs), TrailLogic.alphaForStep(step, maxSteps))
 
-    // ---------- Swipe (Gleit-Eingabe + Schaltplan-Preview) ----------
-    /** Pref-Keys für die Swipe-Farben je Modus (Knoten + Kanten). */
-    const val KEY_SWIPE_COLOR = "swipe_color"
-    const val KEY_SWIPE_EDGE_COLOR = "swipe_edge_color"
-    /** Swipe-Farbe der Pfad-Knoten (ARGB). Default: grünlich #4CAF50 (deutlich
-     *  unterschieden vom Likely-Default grün, eigene Pfad-Farbe laut Plan §8). */
-    fun swipeColor(prefs: SharedPreferences): Int =
-        if (prefs.contains(KEY_SWIPE_COLOR)) prefs.getInt(KEY_SWIPE_COLOR, 0)
-        else 0xFF4CAF50.toInt()
-    /** Swipe-Farbe der Pfad-Kanten (ARGB). Default: gedämpftes Grün #8038B04A. */
-    fun swipeEdgeColor(prefs: SharedPreferences): Int =
-        if (prefs.contains(KEY_SWIPE_EDGE_COLOR)) prefs.getInt(KEY_SWIPE_EDGE_COLOR, 0)
-        else 0x8038B04A.toInt()
-
+    // ---------- Swipe (Gleit-Eingabe) ----------
     /** Zähler: ändert sich bei jeder Theme-Änderung → IME baut die Tastatur neu. */
     const val KEY_THEME_VERSION = "theme_version"
     fun themeVersion(prefs: SharedPreferences): Int = prefs.getInt(KEY_THEME_VERSION, 0)
@@ -111,53 +167,36 @@ object ThemePrefs {
         prefs.edit().putInt(KEY_THEME_VERSION, themeVersion(prefs) + 1).apply()
     }
 
-    /** Dark-Mode-Override (Pref) bzw. System-Modus – identisch zum IME. */
+    /**
+     * Dark-Mode-Override (Pref) bzw. System-Modus – identisch zum IME.
+     *
+     * Unverändert: ein *fehlender* [KEY_DARK] folgt dem Gerät. Der Standard des
+     * Werts selbst (dunkel) steht in [SettingsConfig] — dort landet er in einer
+     * neu erzeugten `keytab_config.txt` und damit in den Einstellungen.
+     */
     fun isDarkMode(context: android.content.Context): Boolean {
         val prefs = com.piotv.keytab.Prefs.of(context)
-        if (prefs.contains(KEY_DARK)) return prefs.getBoolean(KEY_DARK, false)
+        if (prefs.contains(KEY_DARK)) return prefs.getBoolean(KEY_DARK, true)
         val mask = context.resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK
         return mask == android.content.res.Configuration.UI_MODE_NIGHT_YES
     }
 
     /** Default-Farbe einer Theme-Art (colors.xml, thema-richtig aufgelöst). */
-    fun defaultColor(context: android.content.Context, dark: Boolean, kind: String): Int {
-        val conf = android.content.res.Configuration(context.resources.configuration)
-        conf.uiMode = (conf.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
-            (if (dark) android.content.res.Configuration.UI_MODE_NIGHT_YES
-            else android.content.res.Configuration.UI_MODE_NIGHT_NO)
-        val ctx = context.createConfigurationContext(conf)
-        val res = when (kind) {
-            KIND_KEY -> R.color.key_bg
-            KIND_HL -> R.color.key_pressed
-            KIND_TEXT -> R.color.key_text
-            KIND_LIKELY -> R.color.primary
-            KIND_TRAIL -> R.color.trail_color
-            KIND_SWIPE -> R.color.swipe_color
-            KIND_SWIPE_EDGE -> R.color.swipe_edge_color
-            else -> R.color.kbd_bg
-        }
-        return androidx.core.content.ContextCompat.getColor(ctx, res)
-    }
+    fun defaultColor(context: android.content.Context, dark: Boolean, kind: String): Int =
+        ThemeColorResolver.defaultColor(context, dark, kind)
 
     /** Pref-Key für eine Theme-Farbe (dark/light × Art) — der Verlauf ist
      *  **je Modus** gespeichert (dark/light haben eigene Verläufe). */
-    fun colorKey(dark: Boolean, kind: String): String = when (kind) {
-        KIND_GRADIENT1, KIND_GRADIENT2 ->
-            (if (dark) PREFIX_DARK else PREFIX_LIGHT) + kind
-        else -> (if (dark) PREFIX_DARK else PREFIX_LIGHT) + kind
-    }
+    fun colorKey(dark: Boolean, kind: String): String = ThemeColorResolver.colorKey(dark, kind)
 
     /** Verlauf-Modus-Key je Modus (Legacy-Fallback: KEY_GRADIENT_MODE). */
     fun gradientModeKey(dark: Boolean): String =
         if (dark) KEY_GRADIENT_MODE_DARK else KEY_GRADIENT_MODE_LIGHT
 
     /** Farbe lesen; [default] = aufgelöste Theme-Ressource (mit Alpha 0xFF). */
-    fun getColor(prefs: SharedPreferences, dark: Boolean, kind: String, default: Int): Int = when (kind) {
-        KIND_GRADIENT1 -> gradientColor1(prefs, dark)
-        KIND_GRADIENT2 -> gradientColor2(prefs, dark)
-        else -> prefs.getInt(colorKey(dark, kind), default)
-    }
+    fun getColor(prefs: SharedPreferences, dark: Boolean, kind: String, default: Int): Int =
+        ThemeColorResolver.getColor(prefs, dark, kind, default)
 
     /** Farbe schreiben (ARGB inkl. Alpha). Verlauf-Farbwahl aktiviert den Verlauf. */
     fun setColor(prefs: SharedPreferences, dark: Boolean, kind: String, value: Int) {
@@ -174,8 +213,7 @@ object ThemePrefs {
         for (dark in listOf(true, false)) {
             val prefix = if (dark) "dark" else "light"
             val m = org.json.JSONObject()
-            for (kind in listOf(KIND_BG, KIND_KEY, KIND_HL, KIND_TEXT, KIND_LIKELY, KIND_TRAIL,
-                KIND_SWIPE, KIND_SWIPE_EDGE)) {
+            for (kind in listOf(KIND_BG, KIND_KEY, KIND_HL, KIND_TEXT, KIND_LIKELY, KIND_TRAIL)) {
                 val key = colorKey(dark, kind)
                 if (prefs.contains(key)) m.put(kind, prefs.getInt(key, 0))
             }
@@ -204,7 +242,6 @@ object ThemePrefs {
         b.put("gradient", g)
         val lk = org.json.JSONObject()
         lk.put("enabled", likelyHighlighting(prefs))
-        lk.put("effect", likelyEffect(prefs))
         b.put("likely", lk)
         val tr = org.json.JSONObject()
         tr.put("enabled", trailEnabled(prefs))
@@ -221,63 +258,86 @@ object ThemePrefs {
      * Import eines Theme-Exports (JSON, siehe [exportColors]): setzt alle
      * enthaltenen Farb-Overrides, Verlauf (2 Farben + Modus + OFF-Schalter)
      * und Likely-Highlighting. @return false bei ungültigem JSON.
+     *
+     * Das JSON-Lesen liegt in [ThemeColorImport] (Android-frei testbar); hier
+     * wird nur noch in die Prefs geschrieben. Unbekannte Sektionen im Export
+     * werden stillschweigend überlesen — ein Export aus einem älteren Stand ist
+     * kein Fehler. Nur unlesbares JSON insgesamt ergibt `false`.
      */
     fun importColors(prefs: SharedPreferences, json: String): Boolean = try {
-        val b = org.json.JSONObject(json)
-        for (dark in listOf(true, false)) {
-            val m = b.optJSONObject(if (dark) "dark" else "light") ?: continue
-            for (kind in listOf(KIND_BG, KIND_KEY, KIND_HL, KIND_TEXT, KIND_LIKELY, KIND_TRAIL,
-                KIND_SWIPE, KIND_SWIPE_EDGE)) {
-                if (m.has(kind)) setColor(prefs, dark, kind, m.getInt(kind))
-            }
+        val root = org.json.JSONObject(json)
+        // Atomar (G11): alle Werte in EINEN Editor sammeln und erst nach
+        // vollständig erfolgreichem Parsen anwenden. Wirft ein Wert einen
+        // Typfehler (z. B. String statt Zahl), wird der Editor verworfen —
+        // kein Halb-Import.
+        val editor = prefs.edit()
+
+        ThemeColorImport.readColors(root) { dark, kind, argb ->
+            putColor(editor, dark, kind, argb)
         }
-        b.optJSONObject("gradient")?.let { g ->
-            if (g.has("color1")) prefs.edit().putInt(KEY_GRADIENT_COLOR1, g.getInt("color1")).apply()
-            if (g.has("color2")) prefs.edit().putInt(KEY_GRADIENT_COLOR2, g.getInt("color2")).apply()
-            if (g.has("mode")) prefs.edit().putString(KEY_GRADIENT_MODE, g.getString("mode")).apply()
-            if (g.has("off_dark")) setGradientOff(prefs, true, g.getBoolean("off_dark"))
-            if (g.has("off_light")) setGradientOff(prefs, false, g.getBoolean("off_light"))
+        ThemeColorImport.readLegacyGradient(
+            root,
+            onColor1 = { editor.putInt(KEY_GRADIENT_COLOR1, it) },
+            onColor2 = { editor.putInt(KEY_GRADIENT_COLOR2, it) },
+            onMode = { editor.putString(KEY_GRADIENT_MODE, it) },
+            onOff = { dark, off -> putGradientOff(editor, dark, off) }
+        )
+        // Neuer per-Modus-Verlauf (dark/light getrennt) – gewinnt gegen Legacy
+        for (dark in ThemeColorImport.MODES) {
+            ThemeColorImport.readModeGradient(
+                root, dark,
+                ThemeColorImport.GradientSink(
+                    onColor1 = { putColor(editor, dark, KIND_GRADIENT1, it) },
+                    onColor2 = { putColor(editor, dark, KIND_GRADIENT2, it) },
+                    onMode = { editor.putString(gradientModeKey(dark), it) },
+                    onOff = { off -> putGradientOff(editor, dark, off) }
+                )
+            )
         }
-        for (dark in listOf(true, false)) {
-            // Neuer per-Modus-Verlauf (dark/light getrennt) – gewinnt gegen Legacy
-            b.optJSONObject(if (dark) "gradient_dark" else "gradient_light")?.let { gg ->
-                if (gg.has("color1")) setColor(prefs, dark, KIND_GRADIENT1, gg.getInt("color1"))
-                if (gg.has("color2")) setColor(prefs, dark, KIND_GRADIENT2, gg.getInt("color2"))
-                if (gg.has("mode")) prefs.edit().putString(gradientModeKey(dark), gg.getString("mode")).apply()
-                if (gg.has("off")) setGradientOff(prefs, dark, gg.getBoolean("off"))
-            }
-        }
-        b.optJSONObject("likely")?.let { lk ->
-            if (lk.has("enabled")) prefs.edit().putBoolean(KEY_LIKELY, lk.getBoolean("enabled")).apply()
-            if (lk.has("effect")) prefs.edit().putBoolean(KEY_LIKELY_EFFECT, lk.getBoolean("effect")).apply()
-        }
-        b.optJSONObject("trail")?.let { t ->
-            if (t.has("enabled")) prefs.edit().putBoolean(KEY_TRAIL, t.getBoolean("enabled")).apply()
-            if (t.has("color")) prefs.edit().putInt(KEY_TRAIL_COLOR, t.getInt("color")).apply()
-            if (t.has("steps")) prefs.edit().putInt(KEY_TRAIL_STEPS, t.getInt("steps")).apply()
-            if (t.has("trace")) prefs.edit().putBoolean(KEY_TRAIL_TRACE, t.getBoolean("trace")).apply()
-            if (t.has("accepted_color")) {
-                prefs.edit().putInt(KEY_TRAIL_ACCEPTED_COLOR, t.getInt("accepted_color")).apply()
-            }
-        }
-        bumpVersion(prefs)
+        ThemeColorImport.readLikely(
+            root,
+            onEnabled = { editor.putBoolean(KEY_LIKELY, it) }
+        )
+        ThemeColorImport.readTrail(
+            root,
+            ThemeColorImport.TrailSink(
+                onEnabled = { editor.putBoolean(KEY_TRAIL, it) },
+                onColor = { editor.putInt(KEY_TRAIL_COLOR, it) },
+                onSteps = { editor.putInt(KEY_TRAIL_STEPS, it) },
+                onTrace = { editor.putBoolean(KEY_TRAIL_TRACE, it) },
+                onAcceptedColor = { editor.putInt(KEY_TRAIL_ACCEPTED_COLOR, it) }
+            )
+        )
+        editor.putInt(KEY_THEME_VERSION, themeVersion(prefs) + 1).apply()
         true
     } catch (_: Exception) { false }
+
+    /** [setColor] auf einen übergebenen Editor (für den atomaren Import). */
+    private fun putColor(editor: SharedPreferences.Editor, dark: Boolean, kind: String, value: Int) {
+        editor.putInt(colorKey(dark, kind), value)
+        if (kind == KIND_GRADIENT1 || kind == KIND_GRADIENT2) {
+            editor.remove(colorKey(dark, KIND_BG)).putBoolean(gradientOffKey(dark), false)
+        }
+    }
+
+    /** [setGradientOff] auf einen übergebenen Editor (für den atomaren Import). */
+    private fun putGradientOff(editor: SharedPreferences.Editor, dark: Boolean, off: Boolean) {
+        editor.putBoolean(gradientOffKey(dark), off)
+    }
 
     /** Alle Farb-Overrides + Verlauf zurücksetzen (Standard-Theme). */
     fun resetAll(prefs: SharedPreferences) {
         prefs.edit().remove(colorKey(true, KIND_BG)).remove(colorKey(true, KIND_KEY))
             .remove(colorKey(true, KIND_HL)).remove(colorKey(true, KIND_TEXT))
-            .remove(colorKey(true, KIND_LIKELY)).remove(colorKey(true, KIND_TRAIL))
-            .remove(colorKey(true, KIND_SWIPE)).remove(colorKey(true, KIND_SWIPE_EDGE))
+            .remove(colorKey(true, KIND_LIKELY)).remove(colorKey(true, KIND_LIKELY_LEGACY))
+            .remove(colorKey(true, KIND_TRAIL))
             .remove(KEY_TRAIL_TRACE)
             .remove(KEY_TRAIL_ACCEPTED_COLOR)
-            .remove(KEY_SWIPE_COLOR).remove(KEY_SWIPE_EDGE_COLOR)
             .remove(colorKey(false, KIND_BG)).remove(colorKey(false, KIND_KEY))
             .remove(colorKey(false, KIND_HL)).remove(colorKey(false, KIND_TEXT))
-            .remove(colorKey(false, KIND_LIKELY)).remove(colorKey(false, KIND_TRAIL))
-            .remove(colorKey(false, KIND_SWIPE)).remove(colorKey(false, KIND_SWIPE_EDGE))
-            .remove(KEY_LIKELY).remove(KEY_LIKELY_EFFECT)
+            .remove(colorKey(false, KIND_LIKELY)).remove(colorKey(false, KIND_LIKELY_LEGACY))
+            .remove(colorKey(false, KIND_TRAIL))
+            .remove(KEY_LIKELY).remove(KEY_LIKELY_LEGACY).remove(KEY_LIKELY_EFFECT_LEGACY)
             .remove(KEY_TRAIL).remove(KEY_TRAIL_COLOR).remove(KEY_TRAIL_STEPS)
             .remove(KEY_GRADIENT_COLOR1).remove(KEY_GRADIENT_COLOR2)
             .remove(KEY_GRADIENT_MODE).remove(KEY_GRADIENT_OFF)
@@ -292,23 +352,21 @@ object ThemePrefs {
     // ---------- Verlauf ----------
     /** Standard-Verlaufsfarben je Modus (User-Standard 2026-09-16):
      *  dunkel = „Nacht"-Preset (3A3A3A→121212), hell = weiß→hellgrau. */
-    fun defaultGradientColor1(dark: Boolean): Int =
-        if (dark) 0xFF3A3A3A.toInt() else 0xFFFFFFFF.toInt()
-    fun defaultGradientColor2(dark: Boolean): Int =
-        if (dark) 0xFF121212.toInt() else 0xFFE0E0E0.toInt()
+    fun defaultGradientColor1(dark: Boolean): Int = ThemeColorResolver.defaultGradientColor1(dark)
+    fun defaultGradientColor2(dark: Boolean): Int = ThemeColorResolver.defaultGradientColor2(dark)
 
     /**
      * Hintergrund separat pro Modus setzbar: eine explizite BG-Farbe
      * ([KIND_BG]) gewinnt gegen den Verlauf → flat Background.
      */
     fun hasExplicitBg(prefs: SharedPreferences, dark: Boolean): Boolean =
-        prefs.contains(colorKey(dark, KIND_BG))
+        ThemeColorResolver.hasExplicitBg(prefs, dark)
 
     /** Schalter: Verlauf für diesen Modus deaktivieren (flat kbd_bg-Default). */
     fun gradientOffKey(dark: Boolean): String =
         if (dark) KEY_GRADIENT_OFF else KEY_GRADIENT_OFF_LIGHT
     fun isGradientOff(prefs: SharedPreferences, dark: Boolean): Boolean =
-        prefs.getBoolean(gradientOffKey(dark), false)
+        ThemeColorResolver.isGradientOff(prefs, dark)
     fun setGradientOff(prefs: SharedPreferences, dark: Boolean, off: Boolean) {
         prefs.edit().putBoolean(gradientOffKey(dark), off).apply()
     }
@@ -318,31 +376,19 @@ object ThemePrefs {
      * sonst immer aktiv — mit gesetzten 2 Farben oder den Modus-Defaults.)
      */
     fun hasGradient(prefs: SharedPreferences, dark: Boolean): Boolean =
-        !hasExplicitBg(prefs, dark) && !isGradientOff(prefs, dark)
+        ThemeColorResolver.hasGradient(prefs, dark)
 
     /** Verlaufs-Farbe 1 je Modus (per-mode Override → Legacy global → Default). */
     fun gradientColor1(prefs: SharedPreferences, dark: Boolean): Int =
-        when {
-            prefs.contains(colorKey(dark, KIND_GRADIENT1)) ->
-                prefs.getInt(colorKey(dark, KIND_GRADIENT1), 0)
-            prefs.contains(KEY_GRADIENT_COLOR1) -> prefs.getInt(KEY_GRADIENT_COLOR1, 0)
-            else -> defaultGradientColor1(dark)
-        }
+        ThemeColorResolver.gradientColor1(prefs, dark)
 
     /** Verlaufs-Farbe 2 je Modus (per-mode Override → Legacy global → Default). */
     fun gradientColor2(prefs: SharedPreferences, dark: Boolean): Int =
-        when {
-            prefs.contains(colorKey(dark, KIND_GRADIENT2)) ->
-                prefs.getInt(colorKey(dark, KIND_GRADIENT2), 0)
-            prefs.contains(KEY_GRADIENT_COLOR2) -> prefs.getInt(KEY_GRADIENT_COLOR2, 0)
-            else -> defaultGradientColor2(dark)
-        }
+        ThemeColorResolver.gradientColor2(prefs, dark)
 
     /** Verlaufs-Modus je Modus (per-mode Override → Legacy global → Default). */
     fun gradientMode(prefs: SharedPreferences, dark: Boolean): String =
-        prefs.getString(gradientModeKey(dark), null)
-            ?: prefs.getString(KEY_GRADIENT_MODE, GRADIENT_TOP_DOWN)
-            ?: GRADIENT_TOP_DOWN
+        ThemeColorResolver.gradientMode(prefs, dark)
 
     /**
      * Verlauf-Drawable für den Tastatur-Hintergrund; null wenn deaktiviert
@@ -357,8 +403,8 @@ object ThemePrefs {
             GRADIENT_INVERT -> d.orientation = GradientDrawable.Orientation.BOTTOM_TOP
             GRADIENT_RADIAL -> {
                 d.setGradientType(GradientDrawable.RADIAL_GRADIENT)
-                d.setGradientCenter(0.5f, 0.15f)
-                d.setGradientRadius(widthPx * 0.75f)
+                d.setGradientCenter(RADIAL_CENTER_X, RADIAL_CENTER_Y)
+                d.setGradientRadius(widthPx * RADIAL_RADIUS_FACTOR)
             }
             else -> d.orientation = GradientDrawable.Orientation.TOP_BOTTOM
         }
@@ -386,6 +432,5 @@ object ThemePrefs {
     )
 
     /** Alpha (0–255) in eine ARGB-Farbe einblenden (RGB bleibt). */
-    fun withAlpha(color: Int, alpha: Int): Int =
-        (alpha.coerceIn(0, 255) shl 24) or (color and 0xFFFFFF)
+    fun withAlpha(color: Int, alpha: Int): Int = ThemeColorResolver.withAlpha(color, alpha)
 }

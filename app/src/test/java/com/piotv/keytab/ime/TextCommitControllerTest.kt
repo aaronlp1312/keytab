@@ -69,13 +69,18 @@ class TextCommitControllerTest {
         override fun updateSuggestions() { updates++ }
     }
 
-    private fun rig(withPm: Boolean = true): Triple<TextCommitController, FakeHost, FakeTarget> {
+    private fun rig(
+        withPm: Boolean = true,
+        processingAllowed: Boolean = true
+    ): Triple<TextCommitController, FakeHost, FakeTarget> {
         val appT = FakeTarget()
         val host = FakeHost()
-        host.router = InputRouter(appT, FakeTarget(), FakeTarget())
+        host.router = InputRouter(appT, FakeTarget())
         if (withPm) {
-            host.pm = WordPredictionManager(app, { it.run() },
-                Handler(Looper.getMainLooper()), arrayOfNulls(3), FakeField())
+            host.pm = WordPredictionManager(
+                app, { it.run() }, Handler(Looper.getMainLooper()), arrayOfNulls(3), FakeField(),
+                personalizedProcessingAllowed = { processingAllowed }
+            )
         }
         return Triple(TextCommitController(host), host, appT)
     }
@@ -99,6 +104,16 @@ class TextCommitControllerTest {
         assertEquals(listOf("ins:x", "ins: "), appT.ops)
         assertTrue("Wort abgeschlossen", host.pm!!.currentTypedWord.isEmpty())
         assertEquals(2, host.updates)
+    }
+
+    @Test
+    fun `commit leerer Text crasht nicht und aendert die Buchfuehrung nicht`() {
+        val (c, host, appT) = rig()
+        c.commit("a")   // Wort anfangen, damit der kritische Zweig (text[0]) greift
+        c.commit("")    // G5: leerer Commit darf keine Exception werfen
+        assertEquals(listOf("ins:a", "ins:"), appT.ops)
+        assertEquals("Buchfuehrung bleibt beim angefangenen Wort", "a", host.pm!!.currentTypedWord)
+        assertEquals(2, host.haptics)
     }
 
     @Test
@@ -143,5 +158,40 @@ class TextCommitControllerTest {
         assertEquals(listOf("ins:h", "ins:i", "delWord"), appT.ops)
         assertTrue(host.pm!!.currentTypedWord.isEmpty())
         assertEquals(3, host.haptics)
+    }
+
+    // ---------- v0.25: fehlender Buchführungs-Zweig (Satzzeichen) ----------
+
+    @Test
+    fun `commit nicht-Buchstabe schliesst ein laufendes Wort ab`() {
+        val (c, host, appT) = rig()
+        c.commit("a")
+        c.commit("b")
+        assertEquals("ab", host.pm!!.currentTypedWord)
+        // Komma ist weder Buchstabe noch Space/Dot/Newline → Wort-Abschluss-Zweig.
+        c.commit(",")
+        assertEquals("Satzzeichen schliesst das laufende Wort",
+            "", host.pm!!.currentTypedWord)
+        assertEquals(listOf("ins:a", "ins:b", "ins:,"), appT.ops)
+    }
+
+    @Test
+    fun `commit nicht-Buchstabe ohne laufendes Wort ist Buchfuehrungs-NoOp`() {
+        val (c, host, appT) = rig()
+        c.commit(",")
+        // currentTypedWord leer → kein Wort-Abschluss, kein Crash; Commit bleibt.
+        assertEquals("", host.pm!!.currentTypedWord)
+        assertEquals(listOf("ins:,"), appT.ops)
+        assertEquals(1, host.shifts)
+    }
+
+    @Test
+    fun `commit in sensiblem Feld schreibt Zeichen ohne Wortpuffer`() {
+        val (c, host, appT) = rig(processingAllowed = false)
+        c.commit("g")
+        c.commit("x")
+        assertEquals("Zeichen erreichen weiterhin das Zielfeld", listOf("ins:g", "ins:x"), appT.ops)
+        assertTrue("Keine Passwortzeichen in der Vorhersage-Buchfuehrung",
+            host.pm!!.currentTypedWord.isEmpty())
     }
 }

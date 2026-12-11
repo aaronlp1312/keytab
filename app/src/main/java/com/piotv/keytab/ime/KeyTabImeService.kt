@@ -1,7 +1,10 @@
 package com.piotv.keytab.ime
 
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +13,13 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import com.piotv.keytab.R
 
 /**
@@ -20,7 +30,15 @@ import com.piotv.keytab.R
  * - [EditorPanel]       – interner Editor mit Speichern/Laden
  * - [ClipboardPanel]    – Ablage (Clipboard-Historie)
  * - [TextEditLogic]     – reine, testbare Textlogik
+ *
+ * `@Suppress("TooManyFunctions")` ist bewusst und begründet: der Service ist der
+ * Eingabe-Kern und bündelt Lebenszyklus, Tasten-Routing, Shift/Caps, Long-Press,
+ * Symbol-Ebenen und die Host-Interfaces der Panels. detekts Schwelle liegt bei
+ * 20 Funktionen, hier sind es 27 (29.10.2026). Ein Aufteilen wäre ein eigener
+ * Umbau (mit Testanpassungen) — die Baseline bleibt leer, deshalb steht die
+ * Ausnahme sichtbar im Code.
  */
+@Suppress("TooManyFunctions")
 class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHost, KeyboardInputHost {
 
     private companion object {
@@ -53,8 +71,35 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
     private val suggestionController = SuggestionController(this)
     // Phase-3-Controller: Tasten-Event-Binding (Touch/Long-Press/Del-Repeat)
     private lateinit var keyboardBinder: KeyboardBinder
-    /** Swipe-Manager (v0.11): Schaltplan-Preview + Swipe-Eingabe. null vor erstem Aufbau. */
+    /** Swipe-Manager (v0.11): Swipe-Eingabe. null vor erstem Aufbau. */
     private var swipeManager: SwipeManager? = null
+
+    /**
+     * Trail-Manager (Prefs-Listener). Wird bei jedem Rebuild neu erzeugt — der
+     * alte muss vorher abgemeldet werden, sonst sammeln sich die Listener
+     * (N5).
+     */
+    private var trailManager: TrailManager? = null
+
+    /**
+     * S1 (Cleanup-Race): [MainActivity] schreibt das bereinigte gelernte
+     * Wörterbuch direkt in die Prefs. Die Engine des laufenden Service hielt
+     * die Artefakte aber noch im Speicher und hätte sie mit dem nächsten
+     * gelernten Wort zurückgeschrieben ([WordPredictionManager] serialisiert
+     * bei persistUserDict den kompletten In-Memory-Zustand). MainActivity
+     * sendet deshalb [Prefs.ACTION_USER_DICT_CLEANED]; dieser Receiver ersetzt
+     * den User-Dict-Teil der Engine durch den bereinigten Stand aus den Prefs
+     * ([SuggestionEngine.restoreUserDict] leert vorher userFreq/bigrams →
+     * echte Replace-Semantik).
+     */
+    private val userDictCleanedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            val raw = com.piotv.keytab.Prefs.of(ctx)
+                .getString(com.piotv.keytab.Prefs.KEY_USER_DICT, null) ?: return
+            // Main-Thread wie der Tipp-Pfad: Engine-Zugriff bleibt single-threaded.
+            predictionManager?.engine?.restoreUserDict(raw)
+        }
+    }
 
     // Phase 6: Text-Commit-Orchestrierung + View-Aufbau ausgelagert
     private val textCommit = TextCommitController(object : TextCommitController.Host {
@@ -64,7 +109,6 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         override fun consumeSingleShift() = this@KeyTabImeService.consumeSingleShift()
         override fun updateSuggestions() {
             suggestionController.update()
-            updateSwipePreview()
         }
     })
     private val viewFactory = KeyboardViewFactory(object : KeyboardViewFactory.Deps {
@@ -73,6 +117,10 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         override fun configFile() = this@KeyTabImeService.configFile()
         override fun commitText(text: String) = this@KeyTabImeService.commitText(text)
         override fun commitToApp(text: String) = this@KeyTabImeService.commitToApp(text)
+        // Vervollständigung des WIP: KeyboardViewFactory.Deps verlangt seit dem
+        // Maximieren-Button im Files-Header ein hideKeyboard()-Delegate; die
+        // Implementierung ist die Vollbild-Umschaltung des Service (KeyboardHost).
+        override fun hideKeyboard() = this@KeyTabImeService.hideKeyboard()
         override val isInputViewShown: Boolean get() = this@KeyTabImeService.isInputViewShown
         override fun isPersonalizedProcessingAllowed(): Boolean =
             TrailLogic.isPersonalizedProcessingAllowed(this@KeyTabImeService.lastEditorInfo)
@@ -81,6 +129,7 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         override fun selectEditor() { tabController.select(TabController.TabKind.EDITOR) }
         override val ioExecutor: java.util.concurrent.Executor get() = this@KeyTabImeService.ioExecutor
         override val mainHandler: Handler get() = this@KeyTabImeService.mainHandler
+        override val coroutineScope: CoroutineScope get() = this@KeyTabImeService.serviceScope
         override val suggestionViews: Array<TextView?> get() = this@KeyTabImeService.suggestionViews
         override val baseLetters: MutableMap<Button, Char> get() = this@KeyTabImeService.baseLetters
     })
@@ -108,20 +157,29 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
     // RejectedExecutionException bei erneuter IME-Sitzung).
     private val mainHandler = KeyTabExecutors.main
     private val ioExecutor: java.util.concurrent.Executor = KeyTabExecutors.io
+    /** Scope für lifecycle-bewusste Panel-Arbeit; wird beim Service-Lifecycle beendet. */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override val baseLetters = mutableMapOf<Button, Char>()
 
-    /** Eingabe-Routing (Phase 2): wohin Text fließt (App/Editor/Terminal). */
+    /** Eingabe-Routing (Phase 2): wohin Text fließt (App/Editor). */
     override var inputRouter: InputRouter? = null
         private set
 
     override var fileManagerPanel: FileManagerPanel? = null
         private set
-    private var editorPanel: EditorPanel? = null
-    private var terminalPanel: TerminalPanel? = null
+    private var editorPanelInstance: EditorPanel? = null
     override var clipboardPanel: ClipboardPanel? = null
         private set
     override var snippetPanel: SnippetPanel? = null
         private set
+
+    /** Editor-Panel-Instanz (TabHost-Interface). */
+    override val editorPanel: EditorPanel?
+        get() = editorPanelInstance
+
+    override fun refreshEditorBadge() {
+        tabController.refreshEditorBadge()
+    }
 
     /** Aktive Sprache (aus Einstellungen, default Deutsch). */
     private var activeLanguage: KeyboardLanguage = Languages.de
@@ -135,20 +193,25 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
      * Ohne dieses Release behalten die Panels eine Referenz auf den alten
      * Root-View → jeder Rebuild (Theme-Wechsel, Konfigurationswechsel)
      * akkumuliert einen kompletten View-Baum (Memory-Leak).
+     *
+     * Router, Prediction-Manager und Skaler gehoeren mit abgeschnitten: der
+     * Manager haelt die Wortkorpus-Engine plus Closures auf diesen Service
+     * (onDestroy haette sonst trotzdem noch die teuerste Instanz am Leben),
+     * Router und Skaler halten ebenfalls Service-/Map-Referenzen. Voraussetzung:
+     * die User-Dict-Persistierung in [onDestroy] laeuft VOR diesem Release.
      */
     private fun releasePanels() {
-        // Swipe-Preview (Overlay + Knoten-Färbung) VOR dem Vergessen der alten
-        // Instanz entfernen — sonst bleibt das EdgeOverlay im alten View-Baum
-        // hängen und ist nicht mehr removebar („Verbindung geht nicht weg"-Bug).
-        swipeManager?.clearPreview()
+        trailManager?.release()
+        trailManager = null
         swipeManager = null
-        terminalPanel?.shutdown()
         fileManagerPanel = null
-        editorPanel = null
-        terminalPanel = null
+        editorPanelInstance = null
         clipboardPanel = null
         snippetPanel = null
         keyboardRoot = null
+        inputRouter = null
+        predictionManager = null
+        keyScaler = null
         suggestionViews.fill(null)
         baseLetters.clear()
         suggestionController.clearLikelyHighlights()
@@ -156,6 +219,19 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
 
     private var appliedSettings: Map<String, Any?>? = null
     private var appliedDarkMode: Boolean? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        // RECEIVER_NOT_EXPORTED: Ziel-API 34+ verlangt für nicht-systemeigene
+        // Broadcasts eine explizite Flagge; der Empfänger soll nur die eigene
+        // App hören (MainActivity-Cleanup), niemand sonst.
+        ContextCompat.registerReceiver(
+            this,
+            userDictCleanedReceiver,
+            IntentFilter(com.piotv.keytab.Prefs.ACTION_USER_DICT_CLEANED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
 
     override fun onCreateInputView(): View {
         SettingsConfig.importIfChanged(this)
@@ -168,15 +244,31 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         val result = viewFactory.create()
         keyboardRoot = result.root
         fileManagerPanel = result.fileManagerPanel
-        editorPanel = result.editorPanel
-        terminalPanel = result.terminalPanel
+        editorPanelInstance = result.editorPanel
+        editorPanelInstance?.tabHost = this
         clipboardPanel = result.clipboardPanel
         snippetPanel = result.snippetPanel
         inputRouter = result.router
         activeLanguage = result.language
         predictionManager = result.predictionManager
         keyScaler = result.keyScaler
+
         val root = result.root
+        // Edge-to-Edge-Erzwingung (targetSdk ≥ 35): Das IME-Fenster läuft bis
+        // zum Bildschirmrand, die always-on-Navigationsleiste überlagert die
+        // unterste Tastenreihe. Gelauscht wird am decorView des IME-Fensters —
+        // dort landen die Insets als Erstes; das interne IMS-Layout konsumiert
+        // sie sonst, bevor sie den Keyboard-Root erreichen (Listener am Root
+        // feuerte deshalb nie, Praxis-Test 2026-10-10). Oben kein Padding —
+        // über dem IME liegt kein Systembar; insets bleiben unkonsumiert, damit
+        // PanelHeights.maximizeAvailableHeight weiter rechnen kann.
+        window.window?.decorView?.let { decor ->
+            ViewCompat.setOnApplyWindowInsetsListener(decor) { _, insets ->
+                val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+                keyboardRoot?.setPadding(nav.left, 0, nav.right, nav.bottom)
+                insets
+            }
+        }
         // Module einhängen
         tabController.setup(root)
         // Trail-Manager erstellen (baseLetters noch leer, wird nach hook() aktualisiert)
@@ -184,13 +276,18 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
             com.piotv.keytab.Prefs.of(this),
             baseLetters
         )
+        this.trailManager = trailManager
         // Swipe-Manager (v0.11): erstellt mit baseLetters (noch leer, wird nach hook gefüllt).
         val sm = SwipeManager(com.piotv.keytab.Prefs.of(this), baseLetters)
         swipeManager = sm
-        keyboardBinder = KeyboardBinder(this, LONG_PRESS_TIMEOUT, tabController, themeController, suggestionController, trailManager, sm)
+        keyboardBinder = KeyboardBinder(
+            this, LONG_PRESS_TIMEOUT, tabController, themeController, suggestionController,
+            KeyboardBinder.Managers(trailManager, sm)
+        )
         keyboardBinder.hook(root)
-        // Jetzt baseLetters gefüllt - TrailManager aktualisieren
-        trailManager.updateBaseLetters(baseLetters)
+        // baseLetters sind jetzt gefüllt; TrailManager und SwipeManager halten die
+        // Map per Referenz (kein Nachtrag nötig — der frühere No-op-Aufruf
+        // `trailManager.updateBaseLetters(...)` ist in v0.18 entfallen).
         keyboardBinder.applyLetterCase(root)
         // Suggestion-Views holen, Module starten (Engine lazy, Skaler aufbauen)
         suggestionController.setup(root, suggestionViews, activeLanguage)
@@ -198,7 +295,6 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         predictionManager?.setOnEngineReady {
             swipeManager?.setEngine(predictionManager?.engine)
             suggestionController.update()
-            updateSwipePreview()
         }
         swipeManager?.setEngine(predictionManager?.engine)
         appliedSettings = SettingsConfig.snapshot(com.piotv.keytab.Prefs.of(this))
@@ -208,10 +304,6 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
 
     private fun configFile(): java.io.File = SettingsConfig.configFile(this)
 
-    private fun openEditor(file: java.io.File) {
-        tabController.select(TabController.TabKind.EDITOR)
-        editorPanel?.openFile(file)
-    }
 
     /** Covers every UI preference, not just color edits that bump theme_version. */
     private fun refreshSettings() {
@@ -224,14 +316,17 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
 
     override fun onStartInput(attribute: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // Neue Feldinformation VOR einem moeglichen View-Rebuild setzen: Dessen
+        // Prediction-Manager darf nie die Freigabe des vorherigen Feldes sehen.
+        lastEditorInfo = attribute
         refreshSettings()
+        // Kein Wort-/Bigramm-Kontext darf zwischen Feldern oder Apps weiterleben.
+        predictionManager?.reset()
         // Feld-Start: CapsLock aus, ggf. Auto-Caps (Shift-Zustandsmaschine).
         shiftController.resetForInput(autoCapitalize(attribute))
         // onStartInput kann VOR onCreateInputView feuern (IME-Start, bevor die
         // Tastatur das erste Mal angezeigt wird) → keyboardBinder ist dann noch
         // nicht initialisiert. Guard verhindert UninitializedPropertyAccessException.
-        // Feld für die harte Sicherheitsregel merken (Lernen/Vorschläge/Autokorrektur).
-        lastEditorInfo = attribute
         if (::keyboardBinder.isInitialized) {
             // Passwort-/Sensibel-Feld: Trail dort hart abschalten (TrailLogic).
             keyboardBinder.setEditorInfo(attribute)
@@ -242,14 +337,67 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
 
     override fun onStartInputView(editorInfo: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
+        lastEditorInfo = editorInfo
         // Theme-Änderungen (Farben/Alpha aus der Settings-Activity) übernehmen, auch
         // wenn dasselbe Textfeld weiterläuft – onStartInput feuert dann nicht erneut,
         // die Tastatur zeigte sonst die alten Farben (u. a. Alpha nicht angewendet).
         refreshSettings()
-        // Feldwechsel: Trail in Passwort-/Sensibel-Feldern abschalten. Das feuert
-        // zuverlässiger als onStartInput (z. B. bei Fokuswechsel ohne neues Feld).
-        lastEditorInfo = editorInfo
+        // Auch ein Focus-/Sichtbarkeitswechsel ohne onStartInput beginnt einen
+        // neuen Eingabekontext. Insbesondere Passwortreste duerfen hier nicht
+        // in einem spaeteren normalen Feld gelernt oder angezeigt werden.
+        predictionManager?.reset()
         if (::keyboardBinder.isInitialized) keyboardBinder.setEditorInfo(editorInfo)
+        suggestionController.update()
+    }
+
+    /**
+     * Insets-Dispatch nachziehen, sobald das Fenster sicher sichtbar ist: Der
+     * Listener am Keyboard-Root (siehe [onCreateInputView]) feuerte beim
+     * View-Attach im Praxis-Test 2026-10-10 nicht zuverlässig — die Tastatur
+     * lief weiter bis unter die Navigationsleiste (targetSdk-36-Edge-to-Edge).
+     * Hier ist alles attached und [ViewCompat.requestApplyInsets] liefert das
+     * Event nach; die Listener-Logik selbst bleibt unverändert.
+     */
+    override fun onWindowShown() {
+        super.onWindowShown()
+        // Insets-Event nachziehen: am decorView anfragen (Quelle aller Insets),
+        // nicht am Root — dort können sie von internen IMS-Views konsumiert sein.
+        window.window?.decorView?.let { ViewCompat.requestApplyInsets(it) }
+    }
+
+    /** Feldende: saemtlichen feldspezifischen Eingabe- und Lernzustand verwerfen. */
+    override fun onFinishInput() {
+        super.onFinishInput()
+        predictionManager?.reset()
+        lastEditorInfo = null
+    }
+
+    /**
+     * Speicherdruck bzw. Tastatur versteckt: gelerntes Wörterbuch sichern und die
+     * Vorschlags-Engine (Wortkorpus) freigeben — sie wird beim nächsten Anzeigen
+     * neu geladen. Ab [ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN] ist die Tastatur
+     * nicht sichtbar, es geht also kein Tipp-Kontext verloren.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            predictionManager?.let { pm ->
+                pm.engine?.let { engine ->
+                    // T6: Serialisieren (bis 500 Wörter + 2000 Bigramme) lief hier
+                    // synchron auf dem Main-Thread; persistUserDict hat genau
+                    // diese Arbeit längst in den io-Executor verlegt. Über den
+                    // seriellen keytab-io-Executor bleibt die Schreibreihenfolge
+                    // gegenüber persistUserDict-Läufen erhalten; die Engine-
+                    // Referenz ist schon hier gesichert, das anschließende
+                    // releaseEngine() berührt sie nicht mehr.
+                    ioExecutor.execute {
+                        WordCorpusLoader.saveUserDict(this, engine.serializeUserDict())
+                    }
+                }
+                pm.releaseEngine()
+            }
+            swipeManager?.setEngine(null)
+        }
     }
 
     private fun autoCapitalize(attribute: android.view.inputmethod.EditorInfo?): Boolean =
@@ -259,13 +407,8 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
         keyboardRoot?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
-    /** Dark-Mode-Override; ohne gesetzte Pref gilt der System-Modus. */
-    override fun isDarkMode(): Boolean {
-        val prefs = com.piotv.keytab.Prefs.of(this)
-        if (prefs.contains(ThemePrefs.KEY_DARK)) return prefs.getBoolean(ThemePrefs.KEY_DARK, false)
-        val mask = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
-        return mask == android.content.res.Configuration.UI_MODE_NIGHT_YES
-    }
+    /** Dark-Mode-Override; Standard dunkel, `system` folgt dem UiMode. */
+    override fun isDarkMode(): Boolean = ThemePrefs.isDarkMode(this)
 
     // ---------- KeyboardHost-Implementation (Phase 3+4) ----------
 
@@ -274,91 +417,40 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
 
     override fun isShifted(): Boolean = shiftController.isUpper()
     override fun isCapsLock(): Boolean = shiftController.state().capsLock
-    override fun isEditorOrTerminalTab(): Boolean =
+    override fun isEditorTab(): Boolean =
         tabController.currentTabKind().let {
-            it == TabController.TabKind.EDITOR || it == TabController.TabKind.TERMINAL
+            it == TabController.TabKind.EDITOR
         }
+    /**
+     * Vollbild-Modus ein-/ausschalten (Maximieren-Zeile am unteren Rand, in jedem
+     * Tab). Die reine Sichtbarkeits- und Hoehenlogik steckt in [KeyboardCollapse].
+     */
     override fun hideKeyboard() {
-        // Nur der Tastatur-Block UNTER der Wortvorhersage-Zeile wird ausgeblendet:
-        // alle Tastenreihen (Buchstaben/Symbole/Zahlen) + Funktionsleiste + Datei-Panel.
-        // Die Wortvorhersage-Zeile (mit ☺ und ⌄) bleibt sichtbar → Einblenden per ⌄.
-        // Das Editor-/Terminal-Panel wird MAXIMIERT: es füllt den gesamten bisherigen
-        // Tastatur-Platz aus (Editor-Normalhöhe + Tastatur + Funktionsleiste).
         val root = keyboardRoot ?: return
-        val collapsed = root.getTag(R.id.sug_hide) as? Boolean ?: false
+        val collapsed = root.getTag(R.id.maximized_state) as? Boolean ?: false
         val next = !collapsed
-        root.setTag(R.id.sug_hide, next)
-        val ed = root.findViewById<View>(R.id.editor_panel)
-        val kb = root.findViewById<View>(R.id.kb_panel)
-        val term = root.findViewById<View>(R.id.term_panel)
-        val bottomRow = root.findViewById<View>(R.id.bottom_row)
-        val width = root.resources.displayMetrics.widthPixels
-        val kind = tabController.currentTabKind()
+        root.setTag(R.id.maximized_state, next)
         if (next) {
-            // HÖHEN VOR dem Ausblenden messen (GONE-Views haben Höhe 0)!
-            val editorH = PanelHeights.terminalPanelHeight(ed, width)
-            val kbH = PanelHeights.measureHeight(kb, width)
-            val bottomH = PanelHeights.measureHeight(bottomRow, width)
-            // Tastenreihen ausblenden (alle Geschwister der Suggestion-Bar).
-            val sugBar = root.findViewById<View>(R.id.suggestion_bar)
-            val lettersRoot = sugBar?.parent as? android.view.ViewGroup
-            if (lettersRoot != null) {
-                for (i in 0 until lettersRoot.childCount) {
-                    val child = lettersRoot.getChildAt(i)
-                    if (child.id == R.id.suggestion_bar) continue
-                    child.visibility = View.GONE
-                }
-            }
-            bottomRow?.visibility = View.GONE
-            // Panel MAXIMIEREN: Editor-Normalhöhe + Tastatur + Funktionsleiste.
-            val maxH = editorH + kbH + bottomH
-            if (maxH > 0) {
-                // Normalhöhen für das zuverlässige Wiederherstellen merken.
-                if (kind == TabController.TabKind.EDITOR && ed != null) {
-                    root.setTag(R.id.editor_normal_height, ed.layoutParams.height)
-                    ed.layoutParams = ed.layoutParams.apply { height = maxH }
-                }
-                if (kind == TabController.TabKind.TERMINAL && term != null) {
-                    root.setTag(R.id.terminal_normal_height, term.layoutParams.height)
-                    term.layoutParams = term.layoutParams.apply { height = maxH }
-                }
-            }
+            // Im Editor bleibt die Tastatur auch maximiert sichtbar, in
+            // Files/Clip/Snippets nie — die Regel haengt am Tab, nicht am
+            // Zustand. Im abc-Tab gibt es keinen Vollbild-Modus.
+            KeyboardCollapse.collapse(
+                root,
+                keyboardVisible = tabController.isKeyboardAlwaysVisible(),
+                maximizeRowVisible = tabController.showsMaximizeRow(),
+                heightPx = TabHeights.overridePx(
+                    this, tabController.currentTabKind(), maximized = true
+                )
+            )
         } else {
-            // WIEDER EINBLENDEN: nur die Tastenreihen + Funktionsleiste sichtbar
-            // machen. Panels (editor/term/file/clip/snip) NICHT anfassen — der
-            // TabController verwaltet deren Sichtbarkeit. Ein unbedachtes VISIBLE
-            // würde z. B. im ABC-Tab das Editor-Panel zeigen und die Tastatur nach
-            // oben drücken! Nur die echten Tastatur-Views wieder auf VISIBLE setzen.
-            val sugBar = root.findViewById<View>(R.id.suggestion_bar)
-            val lettersRoot = sugBar?.parent as? android.view.ViewGroup
-            if (lettersRoot != null) {
-                for (i in 0 until lettersRoot.childCount) {
-                    val child = lettersRoot.getChildAt(i)
-                    if (child.id == R.id.suggestion_bar) continue
-                    // Nur Tastatur-Elemente (kb_panel, sym_panel, num_row) und die
-                    // Buchstabenreihen wieder sichtbar — Panels bleiben wie sie sind.
-                    val id = child.id
-                    if (id == R.id.editor_panel || id == R.id.term_panel ||
-                        id == R.id.file_panel || id == R.id.clip_panel ||
-                        id == R.id.snippet_panel
-                    ) continue
-                    child.visibility = View.VISIBLE
-                }
-            }
-            bottomRow?.visibility = View.VISIBLE
-            // Panel zurück auf reine Editor-Höhe.
-            val h = PanelHeights.terminalPanelHeight(ed, width)
-            if (h > 0) {
-                if (kind == TabController.TabKind.EDITOR && ed != null) {
-                    val normal = root.getTag(R.id.editor_normal_height) as? Int ?: h
-                    ed.layoutParams = ed.layoutParams.apply { height = normal }
-                }
-                if (kind == TabController.TabKind.TERMINAL && term != null) {
-                    val normal = root.getTag(R.id.terminal_normal_height) as? Int ?: h
-                    term.layoutParams = term.layoutParams.apply { height = normal }
-                }
-            }
+            KeyboardCollapse.expand(root)
+            // Der Tab-Wechsler entscheidet, welches Panel sichtbar ist und
+            // setzt die Normalhoehe — nach dem Vollbild-Modus wieder noetig.
+            tabController.select(tabController.currentTabKind())
         }
+        // N1: Das ⇱/⇲-Symbol muss dem neuen Zustand folgen — ohne Tab-Wechsel
+        // aendert es sich nur hier.
+        tabController.updateMaximizeSymbol(root)
     }
 
     /** Einzelne Shift-Aktivierung zurücksetzen (CapsLock bleibt) + View aktualisieren. */
@@ -396,32 +488,23 @@ class KeyTabImeService : InputMethodService(), ThemeHost, TabHost, SuggestionHos
     private fun commitToApp(text: String) =
         textCommit.commitToApp(text, currentInputConnection)
 
-    /**
-     * Schaltplan-Preview (v0.11, passiv): die wahrscheinlichen Folge-Tasten
-     * des aktuell getippten Worts als verbundener Pfad sichtbar machen.
-     * Nutzt [SwipePathLogic.previewNodes] aus den aktuellen Vorschlägen.
-     * Deaktiviert (Pref aus / Passwort-Feld / keine Vorschläge) → Preview gelöscht.
-     */
-    private fun updateSwipePreview() {
-        val sm = swipeManager ?: return
-        if (!sm.previewEnabled()) { sm.clearPreview(); return }
-        val pm = predictionManager ?: return
-        val sugs = pm.currentSuggestions
-        val typedLen = pm.currentTypedWord.length
-        val nodes = SwipePathLogic.previewNodes(sugs, typedLen)
-        sm.applyPreview(nodes)
-    }
-
     override fun onDestroy() {
         predictionManager?.engine?.let {
             val raw = it.serializeUserDict()
-            com.piotv.keytab.Prefs.of(this)
-                .edit().putString(com.piotv.keytab.Prefs.KEY_USER_DICT, raw).apply()
+            // T6: commit() statt edit{apply()}: onDestroy ist der letzte Strohhalm
+            // vor möglichem Prozess-Tod — apply() schreibt asynchron und kann den
+            // finalen Stand verlieren. Serialisieren läuft bewusst noch synchron
+            // (einmalig, die UI ist bereits weg; der Daemon-io-Executor könnte
+            // vor dem Prozess-Tod nicht mehr fertig werden).
+            com.piotv.keytab.Prefs.of(this).edit()
+                .putString(com.piotv.keytab.Prefs.KEY_USER_DICT, raw)
+                .commit()
         }
-        swipeManager?.clearPreview()
         swipeManager = null
         letterPopup.dismiss()
         longPressHandler.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(userDictCleanedReceiver) }
+        serviceScope.cancel()
         super.onDestroy()
         releasePanels()
     }

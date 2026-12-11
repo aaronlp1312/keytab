@@ -1,0 +1,12 @@
+num_row = true
+clip_tab = true
+snippet_tab = true
+suggestions = true
+dynamic_keys = true
+trail = false
+trail_trace = false
+trail_steps = 5
+language = de
+bg_image_uri =
+bg_image_fill = fit
+dark_mode = true

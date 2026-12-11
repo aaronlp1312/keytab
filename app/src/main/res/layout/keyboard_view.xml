@@ -8,7 +8,7 @@
     android:paddingTop="0dp"
     android:paddingBottom="4dp">
 
-    <!-- Tab-Leiste: Dark/Light-Umschalter | abc/Notes/Files/Terminal | Einstellungen -->
+    <!-- Tab-Leiste: Dark/Light-Umschalter | abc/Notes/Files | Einstellungen -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -60,7 +60,20 @@
                  Zellen-Farbe kommt ausschließlich vom ime_tabs-Block in
                  ThemeApplier.apply(): TabLayout + SlidingTabIndicator werden
                  TRANSPARENT, jeder TabView bekommt flatKeyState() (flach, eckig,
-                 Theme-Farbe inkl. Alpha), das Ripple-Foreground wird gelöscht. -->
+                 Theme-Farbe inkl. Alpha). -->
+            <!-- Akzentbalken des aktiven Tabs (3 dp, `primary`/grün, oberer Rand):
+                 Er kommt aus dem BACKGROUND der Tab-Zelle (StateListDrawable mit
+                 state_selected → LayerDrawable aus Tastenfarbe + grünem
+                 ThemeApplier.TabAccentBarDrawable), nicht aus dem Indikator des
+                 TabLayout. Grund: der SlidingTabIndicator wird VOR den Tab-Zellen
+                 gezeichnet (deren flache Zellenfarbe läge darüber und verdeckte
+                 ihn). Der Balken liegt im Background und NICHT im View.foreground,
+                 weil das Framework nur den Background-Zustand bei jedem
+                 Selektionswechsel nachführt — ein Foreground-Balken bliebe
+                 unsichtbar. Das Ripple-Foreground von Material wird entfernt.
+                 Deshalb steht der TabLayout-Indikator hier auf transparent/0dp;
+                 ThemeApplier.disableSlidingIndicator() setzt das nach jedem
+                 Theme-Wechsel erneut. -->
 
 
             <com.google.android.material.tabs.TabItem
@@ -83,10 +96,6 @@
                 android:layout_height="wrap_content"
                 android:text="@string/ime_tab_clip_short" />
 
-            <com.google.android.material.tabs.TabItem
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/ime_tab_term_short" />
 
             <com.google.android.material.tabs.TabItem
                 android:layout_width="wrap_content"
@@ -281,7 +290,7 @@
     <LinearLayout
         android:id="@+id/clip_panel"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="164dp"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -328,11 +337,11 @@
     <!-- Snippets ÜBER den Buchstaben (nur im Snip-Tab sichtbar):
          benannte Befehle/Snippets aus keytab_snippets.txt (Format: name = text),
          Tap = einfügen. Höhe wird beim Tab-Wechsel an Editor+Tastatur
-         angeglichen (PanelHeights), wie Files/Clip/Terminal. -->
+         angeglichen (PanelHeights), wie Files/Clip. -->
     <LinearLayout
         android:id="@+id/snippet_panel"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="164dp"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -367,69 +376,123 @@
             android:background="@color/list_bg" />
     </LinearLayout>
 
-    <!-- Terminal ÜBER den Buchstaben (nur im Terminal-Tab sichtbar):
-         Ausgabeverlauf (interaktive Shell) + Eingabezeile darunter -->
-    <LinearLayout
-        android:id="@+id/term_panel"
-        android:layout_width="match_parent"
-        android:layout_height="180dp"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <ScrollView
-            android:id="@+id/term_scroll"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="@color/term_bg"
-            android:fillViewport="true">
-
-            <TextView
-                android:id="@+id/term_output"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:textSize="10sp"
-                android:textColor="@color/term_text"
-                android:padding="4dp"
-                android:textIsSelectable="false" />
-        </ScrollView>
-
+<!-- Vorschlags-/Emoji-Zeile (☺, ‹, ▦, Vorschlaege, ⇲).
+         Sie gehoert zur Tastatur, nicht zur Buchstaben-Ebene: frueher lag sie
+         INNERHALB von kb_panel und verschwand damit beim Blaettern auf ?123/<v
+         (samt ☺-Katalog-Zugang). Jetzt ist sie ein Geschwister der Ebenen —
+         genau eine Zeile, in jeder Ebene sichtbar (TabController) und im
+         Editor-Vollbild in der Tastatur-Hoehe mitgerechnet (PanelHeights).
+         In den Inhalts-Tabs ist sie weg, weil dort die Tastatur weg ist. -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:background="@color/term_bg">
+        android:id="@+id/suggestion_bar"
+        android:layout_width="match_parent"
+        android:layout_height="26dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone"
+        android:layout_marginBottom="1dp"
+        android:background="@color/kbd_bg">
+        <!-- marginBottom 1dp (+ 3dp marginTop von kb_container = die 4dp
+             Abstand zwischen Wortvorhersage und Q-Reihe, die es vorher gab).
+             Wirkt nur, wenn die Wortvorhersage sichtbar ist. -->
 
-            <EditText
-                android:id="@+id/terminal_input"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:singleLine="true"
-                android:inputType="textNoSuggestions"
-                android:background="@color/term_bg"
-                android:fontFamily="monospace"
-                android:textSize="11sp"
-                android:textColor="@color/term_text"
-                android:hint="@string/terminal_hint"
-                android:textColorHint="@color/term_prompt"
-                android:padding="6dp" />
-
-            <Button
-                android:id="@+id/btn_term_send"
-                style="@style/KeyDark"
-                android:layout_width="wrap_content"
-                android:layout_weight="0"
-                android:minWidth="56dp"
-                android:textSize="12sp"
-                android:gravity="center"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:paddingTop="0dp"
-                android:text="@string/terminal_send" />
-        </LinearLayout>
+        <!-- ☺ exakt UNTER der ☾-Taste (36dp, ganz links): feste Breite 36dp,
+             zentriert → Symbol-Mitte auf gleicher X-Position wie ☾/☀. -->
+        <TextView
+            android:id="@+id/sug_emoji"
+            android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center"
+            android:singleLine="true" android:textSize="16sp"
+            android:textStyle="bold"
+            android:clickable="true" android:focusable="true"
+            android:background="@color/key_bg" android:text="☺︎"
+            android:contentDescription="@string/settings_emoji" />
+        <!-- Nur im Emoji-Katalog-Modus sichtbar: ◀ zurück zu Wortvorschlägen,
+             ▦ ganzen Katalog als Tabelle auswählen. -->
+        <TextView
+            android:id="@+id/sug_back"
+            android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center"
+            android:singleLine="true" android:textSize="16sp"
+            android:textStyle="bold"
+            android:clickable="true" android:focusable="true"
+            android:background="@color/key_bg" android:text="‹"
+            android:contentDescription="@string/sug_back_desc"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/sug_grid"
+            android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center"
+            android:singleLine="true" android:textSize="16sp"
+            android:textStyle="bold"
+            android:clickable="true" android:focusable="true"
+            android:background="@color/key_bg" android:text="▦"
+            android:contentDescription="@string/sug_grid_desc"
+            android:visibility="gone" />
+        <!-- Top-Vorschlag: flach in der Tastenfarbe wie sug_2..sug_5. Frueher
+             trug genau dieser Chip einen 3dp-Akzentbalken in `primary` (gruen)
+             am oberen Rand (`@drawable/sug_top_bg`, zur Laufzeit von
+             ThemeApplier.sugLayer() nachgebaut) — die Leiste ist entfernt,
+             der Drawable mit ihr. -->
+        <TextView
+            android:id="@+id/sug_1"
+            android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="2" android:gravity="center"
+            android:singleLine="true" android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary" android:clickable="true"
+            android:focusable="true" android:background="@color/key_bg" />
+        <TextView
+            android:id="@+id/sug_2"
+            android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center"
+            android:singleLine="true" android:textSize="13sp"
+            android:textColor="@color/text_primary" android:clickable="true"
+            android:focusable="true" android:background="@color/key_bg"
+            android:layout_marginStart="2dp" />
+        <TextView
+            android:id="@+id/sug_3"
+            android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center"
+            android:singleLine="true" android:textSize="13sp"
+            android:textColor="@color/text_primary" android:clickable="true"
+            android:focusable="true" android:background="@color/key_bg"
+            android:layout_marginStart="2dp" />
+        <!-- 2 zusätzliche Slots NUR für den Katalog-Browser (5 Emojis pro
+             Seite statt 3); im Wortvorschlag-Modus hidden. -->
+        <TextView
+            android:id="@+id/sug_4"
+            android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center"
+            android:singleLine="true" android:textSize="13sp"
+            android:textColor="@color/text_primary" android:clickable="true"
+            android:focusable="true" android:background="@color/key_bg"
+            android:layout_marginStart="2dp"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/sug_5"
+            android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center"
+            android:singleLine="true" android:textSize="13sp"
+            android:textColor="@color/text_primary" android:clickable="true"
+            android:focusable="true" android:background="@color/key_bg"
+            android:layout_marginStart="2dp"
+            android:visibility="gone" />
+        <!-- Maximieren (Vollbild-Modus) rechts in der
+             Wortvorhersage-Zeile — nur im Editor-Tab sichtbar. Die
+             maximize_row am unteren Rand bleibt in JEDEM Tab; dieses
+             Symbol hier ist die kurze Variante direkt neben den
+             Vorschlaegen, wie vor der Zeile. -->
+        <TextView
+            android:id="@+id/sug_hide"
+            android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center"
+            android:singleLine="true" android:textSize="16sp"
+            android:textStyle="bold"
+            android:clickable="true" android:focusable="true"
+            android:background="@color/key_bg" android:text="⇲"
+            android:contentDescription="@string/sug_hide_desc"
+            android:layout_marginStart="2dp" />
     </LinearLayout>
 
     <FrameLayout
@@ -470,8 +533,8 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Header: kompakte Buttons – konsistent zum Editor-Header (minWidth 48dp, 13sp).
-                 Zurück/Hoch getauscht (▲ zurück, ‹ hoch) – visuell linksgebündelt. -->
+            <!-- Header-Buttonleiste: Zurück, Hoch, Einfügen, Geteilt/Modus, Maximieren (links).
+                 Maximieren wurde von der unteren Zeile hierher verlegt. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -480,35 +543,45 @@
                 android:background="@color/key_bg">
 
                 <Button
+                    android:id="@+id/btn_maximize_file"
+                    style="@style/KeyDark"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_margin="1dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:textSize="12sp"
+                    android:text="@string/key_maximize_label"
+                    android:visibility="visible" />
+
+                <Button
                     android:id="@+id/btn_back_dir"
                     style="@style/KeyDark"
                     android:layout_width="wrap_content"
-                    android:layout_weight="0"
-                    android:minWidth="48dp"
-                    android:layout_marginStart="1dp"
-                    android:layout_marginEnd="1dp"
-                    android:textSize="13sp"
-                    android:gravity="center"
+                    android:layout_height="24dp"
+                    android:layout_margin="1dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
                     android:paddingStart="8dp"
                     android:paddingEnd="8dp"
-                    android:paddingTop="0dp"
-                    android:text="@string/btn_up_label"
+                    android:textSize="12sp"
+                    android:text="@string/btn_back_label"
                     android:visibility="gone" />
 
                 <Button
                     android:id="@+id/btn_up_dir"
                     style="@style/KeyDark"
                     android:layout_width="wrap_content"
-                    android:layout_weight="0"
-                    android:minWidth="48dp"
-                    android:layout_marginStart="1dp"
-                    android:layout_marginEnd="1dp"
-                    android:textSize="13sp"
-                    android:gravity="center"
+                    android:layout_height="24dp"
+                    android:layout_margin="1dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
                     android:paddingStart="8dp"
                     android:paddingEnd="8dp"
-                    android:paddingTop="0dp"
-                    android:text="@string/btn_back_label"
+                    android:textSize="12sp"
+                    android:text="@string/btn_up_label"
                     android:visibility="gone" />
 
                 <Button
@@ -525,6 +598,20 @@
                     android:text="@string/fm_paste"
                     android:visibility="gone" />
 
+                <Button
+                    android:id="@+id/btn_split_mode"
+                    style="@style/KeyDark"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_margin="1dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:textSize="12sp"
+                    android:text="@string/fm_split_mode"
+                    android:visibility="visible" />
+
                 <TextView
                     android:id="@+id/file_dir"
                     android:layout_width="0dp"
@@ -536,6 +623,20 @@
                     android:textColor="@color/text_primary"
                     android:padding="4dp" />
             </LinearLayout>
+
+            <!-- Pfadzeile unterhalb der Buttonleiste (der aktuelle Ordnerpfad). -->
+            <TextView
+                android:id="@+id/file_path"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:ellipsize="start"
+                android:textSize="11sp"
+                android:textColor="@color/text_secondary"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:paddingTop="1dp"
+                android:paddingBottom="1dp" />
 
             <ListView
                 android:id="@+id/file_list"
@@ -562,16 +663,23 @@
         android:layout_marginBottom="4dp">
         <!-- marginTop 0dp (vorher 4dp): geringer Abstand über der Enter-Zeile
              (Y-Reihe-Key-Margin 2dp + Key-Margin 2dp = 4dp statt vorher 8dp). -->
-        <Button style="@style/KeyDark" android:id="@+id/key_toggle" android:text="\?123"
+        <Button style="@style/KeyDark" android:id="@+id/key_toggle" android:text="@string/key_toggle_symbols"
             android:textSize="16sp" />
         <Button style="@style/KeyDark" android:id="@+id/key_tab" android:text="⇥"
             android:layout_width="34dp" android:layout_weight="0" />
-        <Button style="@style/KeyDark" android:id="@+id/key_space" android:text="@string/key_space_label"
-            android:layout_weight="3" />
+        <!-- Zentriert (v0.20): das ␣ sitzt mittig im Button statt oben links -->
+        <Button style="@style/KeyDarkCentered" android:id="@+id/key_space"
+            android:text="@string/key_space_label" android:layout_weight="3" />
         <Button style="@style/KeyDark" android:id="@+id/key_dot" android:text="."
             android:layout_width="34dp" android:layout_weight="0" />
-        <!-- Enter-Taste breiter: bekommt eigene Gewichtung statt Fix-Breite (besser drückbar) -->
-        <Button style="@style/KeyDark" android:id="@+id/key_enter" android:text="@string/key_enter_label"
-            android:layout_width="0dp" android:layout_weight="2" />
+        <!-- Enter-Taste breiter: bekommt eigene Gewichtung statt Fix-Breite (besser
+             drückbar) — und seit v0.20 zentriert wie die Leertaste (↵ mittig). -->
+        <Button style="@style/KeyDarkCentered" android:id="@+id/key_enter"
+            android:text="@string/key_enter_label" android:layout_width="0dp"
+            android:layout_weight="2" />
     </LinearLayout>
+
+    <!-- Maximieren-Zeile entfernt: Maximieren sitzt jetzt oben links im FileManager-Header.
+         Die unteren Inhalts-Tabs (Files/Clip/Snippets) haben keine eigene Max-Zeile mehr.
+         (Der Editor-Tab behält sein ⇲-Symbol rechts in der Vorhersage-Zeile.) -->
 </LinearLayout>

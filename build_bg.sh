@@ -11,6 +11,7 @@
 #   sh build_bg.sh debug        # debug-APK bauen
 #   sh build_bg.sh release      # release-APK bauen (braucht Signing-Creds)
 #   sh build_bg.sh test         # Unit-Tests (testDebugUnitTest)
+#   sh build_bg.sh androidtest  # instrumentierte Tests als APK (androidTest)
 #   sh build_bg.sh detekt       # statisches Qualitäts-Gate (:app:detekt)
 #   sh build_bg.sh wait         # nur warten, bis der laufende Build fertig ist
 #
@@ -116,6 +117,13 @@ case "$TARGET" in
         TASK=":app:testDebugUnitTest"
         APK=""
         ;;
+    androidtest)
+        # Instrumentierte Tests als APK: laesst sich ohne adb per Shizuku/rish
+        # installieren und mit `am instrument` starten (siehe
+        # scripts/run_instrumented_tests.sh fuer den Emulator-Weg in CI).
+        TASK=":app:assembleDebugAndroidTest"
+        APK="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+        ;;
     detekt)
         TASK=":app:detekt"
         APK=""
@@ -129,7 +137,7 @@ case "$TARGET" in
         APK=""
         ;;
     *)
-        echo "Unbekanntes Ziel: $TARGET (erwartet: debug|release|test|wait|status)"
+        echo "Unbekanntes Ziel: $TARGET (erwartet: debug|release|test|androidtest|detekt|coverage|wait|status)"
         exit 1
         ;;
 esac
@@ -143,10 +151,20 @@ echo "   Log:    $LOG"
 
 # setsid → eigene Session, Prozess überlebt das Ende der aufrufenden Shell.
 # stdin von /dev/null (nicht-interaktiv), stdout+stderr ins Log.
+#
+# JDK: Gradle laeuft auf diesem Host NICHT unter Java 25 (Default) — die Auswahl
+# und Pruefung steckt in scripts/lib_jdk.sh, damit alle Gradle-Einstiegspunkte
+# dieselbe Regel benutzen. Vorher verliessen sich die Skripte auf den
+# Umgebungs-Default und brachen dann mit einem Fehler ab, der nicht nach
+# "falsches JDK" aussah.
+# shellcheck source=scripts/lib_jdk.sh
+. "$PROJECT_DIR/scripts/lib_jdk.sh"
+keytab_require_jdk17
 setsid sh ./gradlew "$TASK" --no-daemon --offline > "$LOG" 2>&1 < /dev/null &
 PID=$!
 echo "$PID" > "$PID_FILE"
-disown 2>/dev/null || true
+# Kein `disown`: das ist eine Bash-Builtin und in POSIX-sh undefiniert
+# (shellcheck SC3044) — setsid loest den Prozess ohnehin von dieser Shell.
 
 echo "   PID:    $PID  (in $PID_FILE)"
 echo "   Status: sh build_bg.sh status | wait"

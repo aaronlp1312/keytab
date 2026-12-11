@@ -12,25 +12,19 @@ import java.util.UUID
  * - Kein Ersatz des Basiswortschatzes, kein unkontrolliertes Massenlöschen,
  *   kein automatisches Hochzählen von Gewichten durch externes Programm.
  *
- * **Entscheidung 2026-09-22: kein `ContentProvider`, kein exportierter Service.**
- * Begründung: KeyTab ist eine Offline-Tastatur ohne Netzwerk-Permission
- * (`allowBackup=false`); ein nach außen exponiertes Tor zum gelernten Wörterbuch
- * wäre genau für die Daten ein neuer Angriffs-/Abflusspfad, die die App bewusst
- * nur lokal hält — und würde beim Signatur-Schutz für adb/Cline-Werkzeuge nicht
- * einmal funktionieren. Die API ist damit ein **interner Vertrag** (deshalb
- * `internal`) und wird heute nur von Tests benutzt; entsteht kein Konsument,
- * ist sie ein Kandidat für Entfernung.
- *
- * Details und Begründung: `docs/API_INTERFACE_EXTERNAL_CLEANUP.md` → Abschnitt
- * „Entscheidung“.
- *
- * Stand: 2026-09-22. V1-Entwurf (nicht verdrahtet).
+ * **Entscheidung 2026-09-25:** Die API bleibt `internal`, wird aber durch den
+ * In-App-Wartungsweg in den Einstellungen verwendet
+ * (`MainActivity.cleanupLearnedDictionary`). Ein externer Transportweg
+ * (`ContentProvider`/exportierter Service) bleibt bewusst abgelehnt: KeyTab ist
+ * eine Offline-Tastatur ohne Netzwerk-Permission; ein exportiertes Tor wäre ein
+ * neuer Angriffs-/Abflusspfad.
  */
 internal object LearnedDictionaryApi {
 
     private const val MAX_WORD_LEN = 32
     private const val MAX_ADD_PER_COMMIT = 200
-    private const val MAX_DELETE_PER_COMMIT = 500
+    /** Gesamtgröße eines Batches (Deletes + Adds) — bewusst getrennt vom Delete-Limit. */
+    private const val MAX_BATCH_PER_COMMIT = 500
 
     // ---------- Model ----------
 
@@ -85,13 +79,6 @@ internal object LearnedDictionaryApi {
         store.userFreq.map { (w, weight) -> LearnedEntry(w, weight, isBigramPair = false) } +
             store.bigrams.map { (k, weight) -> LearnedEntry(k, weight, isBigramPair = true) }
 
-    /** Einzelnachschau: erst gelernte Einzelwörter, dann Bigramme; null wenn unbekannt. */
-    fun lookup(store: SuggestionEngine, word: String): LearnedEntry? {
-        store.userFreq[word]?.let { return LearnedEntry(word, it, isBigramPair = false) }
-        store.bigrams[word]?.let { return LearnedEntry(word, it, isBigramPair = true) }
-        return null
-    }
-
     // ---------- Schreibende Ausführung ----------
 
     fun applyPreview(store: SuggestionEngine, preview: BatchPreview, confirm: Boolean): CleanupResult {
@@ -114,16 +101,6 @@ internal object LearnedDictionaryApi {
         return CleanupResult.Ok(store.revision, deleted, added)
     }
 
-    fun addWord(store: SuggestionEngine, op: CleanupOperation.Add): CleanupResult {
-        val preview = batchPreview(store, emptyList(), listOf(op))
-        return applyPreview(store, preview, confirm = true)
-    }
-
-    fun removeWord(store: SuggestionEngine, op: CleanupOperation.Delete): CleanupResult {
-        val preview = batchPreview(store, listOf(op), emptyList())
-        return applyPreview(store, preview, confirm = true)
-    }
-
     // ---------- Validierungshilfen ----------
 
     private fun String.isNotLearnable(): Boolean {
@@ -133,11 +110,19 @@ internal object LearnedDictionaryApi {
         return false
     }
 
-    /** Artefakt-Heuristik für externes Aufräumen. Keine Grundlage für automatisches Sweeping. */
+    /**
+     * Artefakt-Heuristik für externes Aufräumen. Keine Grundlage für automatisches
+     * Sweeping.
+     *
+     * Bewusst **konservativ**: nur explizit bekannte Rückstände (Fragmentliste)
+     * werden erkannt. Die frühere Regel „enthält ‚und'“ wurde entfernt (v0.20) —
+     * sie traf fast jedes echte deutsche Wort (Stunde, gesund, Grund, wunderbar,
+     * Kunde, hundert, Bundesland …) und hätte den Bestand nach einer Bestätigung
+     * irreversibel gelöscht.
+     */
     fun looksLikeArtifact(word: String): Boolean {
         if (word.length < 3) return false
         val lower = word.lowercase()
-        if (word.contains("und") && !word.contains(" ")) return true
         val fragments = listOf(
             "clebwerte", "clearbewerte", "shinstallire", "actionok", "klickba",
             "shweiterpero", "eingesuten", "shon übertroffenund", "clbewerte",
@@ -145,6 +130,40 @@ internal object LearnedDictionaryApi {
             "precupearsepero", "drchscjeinender"
         )
         return fragments.any { lower.startsWith(it) || lower == it }
+    }
+
+    private fun deleteRejection(
+        op: CleanupOperation.Delete,
+        current: Long,
+        store: SuggestionEngine
+    ): String? {
+        if (op.expectedRevision != current) return "DELETE revision conflict: ${op.word}"
+        if (!store.userFreq.containsKey(op.word) && !store.bigrams.containsKey(op.word)) {
+            return "DELETE unknown: ${op.word}"
+        }
+        return null
+    }
+
+    private fun addRejection(
+        op: CleanupOperation.Add,
+        current: Long,
+        store: SuggestionEngine,
+        wouldDelete: List<String>,
+        wouldAdd: List<Pair<String, Double>>
+    ): String? {
+        if (op.expectedRevision != current) return "ADD revision conflict: ${op.word}"
+        if (op.word.length > MAX_WORD_LEN) return "ADD too long: ${op.word}"
+        if (op.word.isNotLearnable()) return "ADD invalid token: ${op.word}"
+        if (looksLikeArtifact(op.word)) return "ADD invalid token (artifact): ${op.word}"
+        if (op.weight <= 0.0 || op.weight.isNaN() || op.weight.isInfinite()) {
+            return "ADD invalid weight: ${op.word}"
+        }
+        if (!op.allowMerge && (store.userFreq.containsKey(op.word) || store.bigrams.containsKey(op.word))) {
+            return "ADD already exists: ${op.word}"
+        }
+        if (wouldAdd.size >= MAX_ADD_PER_COMMIT) return "ADD limit exceeded: ${op.word}"
+        if (wouldDelete.size + wouldAdd.size > MAX_BATCH_PER_COMMIT) return "BATCH too large: ${op.word}"
+        return null
     }
 
     fun batchPreview(
@@ -158,50 +177,14 @@ internal object LearnedDictionaryApi {
         val wouldAdd = mutableListOf<Pair<String, Double>>()
 
         for (op in deletes) {
-            if (op.expectedRevision != current) {
-                rejected.add("DELETE revision conflict: ${op.word}")
-                continue
-            }
-            if (!store.userFreq.containsKey(op.word) && !store.bigrams.containsKey(op.word)) {
-                rejected.add("DELETE unknown: ${op.word}")
-                continue
-            }
+            val reason = deleteRejection(op, current, store)
+            if (reason != null) { rejected.add(reason); continue }
             wouldDelete.add(op.word)
         }
 
         for (op in adds) {
-            if (op.expectedRevision != current) {
-                rejected.add("ADD revision conflict: ${op.word}")
-                continue
-            }
-            if (op.word.length > MAX_WORD_LEN) {
-                rejected.add("ADD too long: ${op.word}")
-                continue
-            }
-            if (op.word.isNotLearnable()) {
-                rejected.add("ADD invalid token: ${op.word}")
-                continue
-            }
-            if (looksLikeArtifact(op.word)) {
-                rejected.add("ADD invalid token (artifact): ${op.word}")
-                continue
-            }
-            if (op.weight <= 0.0 || op.weight.isNaN() || op.weight.isInfinite()) {
-                rejected.add("ADD invalid weight: ${op.word}")
-                continue
-            }
-            if (!op.allowMerge && (store.userFreq.containsKey(op.word) || store.bigrams.containsKey(op.word))) {
-                rejected.add("ADD already exists: ${op.word}")
-                continue
-            }
-            if (wouldAdd.size >= MAX_ADD_PER_COMMIT) {
-                rejected.add("ADD limit exceeded: ${op.word}")
-                continue
-            }
-            if (wouldDelete.size + wouldAdd.size > MAX_DELETE_PER_COMMIT) {
-                rejected.add("BATCH too large: ${op.word}")
-                continue
-            }
+            val reason = addRejection(op, current, store, wouldDelete, wouldAdd)
+            if (reason != null) { rejected.add(reason); continue }
             wouldAdd.add(op.word to op.weight)
         }
 

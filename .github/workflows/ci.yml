@@ -3,144 +3,170 @@ name: CI
 on:
   push:
   pull_request:
+  # Manual start: Actions -> CI -> "Run workflow" or `gh workflow run ci.yml`.
+  # This lets you re-run a run without a commit (e. g. after deleted red runs)
+  # — the code state remains unchanged.
+  workflow_dispatch:
 
 jobs:
-  # Doku-Drift-Gate: laeuft zuerst und ohne Toolchain (kein Gradle, kein SDK),
-  # damit README/CHANGELOG/Versionsangaben nicht vom Code wegdriften.
-  # Geprueft werden eindeutig maschinell entscheidbare Dinge: versionName ==
-  # CHANGELOG.md-Kopf == fastlane-Changelog, die im README genannten
-  # Testzahlen/Suite-Namen gegen app/src/test, und dass die Version nur an
-  # einer Stelle definiert ist. Details: scripts/check_docs_drift.sh
+  # Docs drift gate: runs first and without a toolchain (no Gradle, no SDK),
+  # so README / CHANGELOG / version info cannot drift from the code.
+  # Checks only what is unambiguously machine-decidable: versionName ==
+  # CHANGELOG head == fastlane changelog, and README has no hard-coded version.
+  # Details: scripts/check_docs_drift.sh
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: Doku-Drift pruefen
+      - name: Check docs drift
         run: sh scripts/check_docs_drift.sh
+
+      # Zweiter Gate ohne Toolchain: auf einem Tag-Push muss der Tag-Name zur
+      # Version im getaggten Baum passen (v0.19 zeigte auf 0.20-Code → F-Droid
+      # konnte die Metadaten nicht aktualisieren, GitHub-Issue #1). Details:
+      # scripts/check_release_tag.sh; alle Tags: ... --audit
+      - name: Release-Tag ↔ Version
+        run: sh scripts/check_release_tag.sh
+
+  # Shell-Hygiene: Syntax + shellcheck (Errors/Warnings). Deckt die Fehlerklasse
+  # ab, die kein anderes Gate sieht — z. B. einen Fehlerzweig, der hinter einem
+  # Aufruf unter `set -e` steht und deshalb nie erreicht wird. Belegter Anlass
+  # (2026-10-29): `install_keytab.sh` brach bei fehlgeschlagenem rish-Aufruf
+  # kommentarlos ab, obwohl genau dafür ein Fehlerblock im Skript stand; ohne
+  # Shell-Gate faellt so etwas erst auf, wenn es auf dem Geraet passiert.
+  #
+  # shellcheck wird hier aus der Distribution installiert, nicht ueber eine
+  # fremde Action — damit kommt keine weitere Pin-Pflicht dazu (docs/SUPPLY_CHAIN.md).
+  # Der Check selbst ist scripts/check_shell.sh und laeuft identisch lokal.
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: shellcheck installieren
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
+
+      - name: Shell-Hygiene
+        run: sh scripts/check_shell.sh
 
   build-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: JDK 17 einrichten
-        uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: '17'
 
-      # GitHub-Runner bringen ein Android-SDK mit (ANDROID_HOME ist gesetzt)
-      - name: Assemble + Unit-Tests
+      # GitHub runners ship an Android SDK (ANDROID_HOME is set)
+      - name: Assemble + Unit tests
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: APK als Artifact hochladen
-        uses: actions/upload-artifact@v6
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: keytab-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Test-Report als Artifact hochladen (bei Fehlern)
+      - name: Upload test report artifact (on failure)
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: test-reports
           path: app/build/reports/tests/testDebugUnitTest/**
           if-no-files-found: warn
 
-  # Static-Analysis-Gate: detekt (Baseline fixiert bestehende Befunde,
-  # neue Code-Smells schlagen fehl)
-  lint:
+  # Static analysis: Android Lint + detekt. Lint blocks errors,
+  # detekt prevents new code smells via baseline.
+  static-analysis:
     needs: build-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: JDK 17 einrichten
-        uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Android Lint
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:lintDebug --no-daemon --stacktrace
 
       - name: detekt
         run: |
           chmod +x gradlew
           ./gradlew :app:detektDebug --no-daemon --stacktrace
 
-      - name: detekt-Report als Artifact hochladen (bei Fehlern)
-        if: failure()
-        uses: actions/upload-artifact@v6
+      - name: Upload analysis reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: detekt-report
-          path: app/build/reports/detekt/**
+          name: static-analysis-reports
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/detekt/**
           if-no-files-found: warn
 
-  # Coverage-Gate (Roadmap Punkt 1): koverVerify schlägt fehl, wenn die
-  # Zeilen-Coverage von :app unter 20 % fällt. Läuft nach build-test, damit
-  # im Fehlerfall zuerst die Klartext-Testergebnisse vorliegen.
+  # Coverage gate: koverVerify fails if line coverage is below 60 %
+  # or branch coverage below 45 %.
   coverage:
     needs: build-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      - name: JDK 17 einrichten
-        uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: '17'
 
-      # coverageGate = koverHtmlReport + koverLog + koverVerify (Schwelle 20 %)
-      - name: Coverage-Gate
+      # coverageGate = koverHtmlReport + koverLog + koverVerify
+      # Thresholds: 60 % lines / 45 % branches.
+      - name: Coverage gate
         run: |
           chmod +x gradlew
           ./gradlew :app:coverageGate --no-daemon --stacktrace
 
-      - name: Coverage-Report als Artifact hochladen
+      - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: coverage-report
           path: app/build/reports/kover/**
           if-no-files-found: warn
 
-  # Instrumentierte Tests auf echtem Emulator (API 34, KVM-beschleunigt)
-  instrumented:
-    needs: build-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: JDK 17 einrichten
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      # KVM-Gruppenrechte für hardware-beschleunigten Emulator
-      - name: Enable KVM group perms
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Instrumented-Tests (Emulator API 34)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          force-avd-creation: false
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: chmod +x gradlew && ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
-
-      - name: Instrumented-Report als Artifact hochladen (bei Fehlern)
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: instrumented-reports
-          path: app/build/reports/androidTests/**
-          if-no-files-found: warn
+# ---------------------------------------------------------------------------
+# Kein instrumented-Job in der CI (Entscheidung 2026-10-29).
+#
+# Der Job lief auf einem API-34-Emulator und war seit dem 2026-10-22 dauerhaft
+# rot: der Emulator ist so langsam, dass der IME-Dienst das Fenster nicht
+# rechtzeitig aufbaut („keyboard did not become visible") — die Fehlermeldung
+# war damit ein Emulator-Artefakt, kein Produktbefund. Drei Commits lang wurde
+# am Test statt am Produkt gearbeitet.
+#
+# Die instrumentierte Suite laeuft deshalb **nur noch auf echtem Geraet**
+# (device-first):
+#
+#     sh scripts/test_on_device.sh          # baut, installiert (sha256-geprueft),
+#                                           # prueft versionCode, weckt/entsperrt
+#                                           # das Geraet, faehrt die Suite, stellt
+#                                           # den IME wieder her
+#
+# Der Emulator-Weg bleibt als lokales Werkzeug erhalten
+# (scripts/run_instrumented_tests.sh, mit eigenem Zeitbudget und Logcat-Abzug),
+# ist aber nicht mehr Teil der Pipeline.
+# ---------------------------------------------------------------------------

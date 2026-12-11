@@ -3,9 +3,9 @@ package com.piotv.keytab.ime
 import android.view.inputmethod.InputConnection
 
 /**
- * Text-Eingabe-Orchestrierung (Phase 6, docs/REFACTORING_PLAN.md):
+ * Text-Eingabe-Orchestrierung (Phase 6):
  * kapselt die Logik, die zuvor inline in [KeyTabImeService] lag:
- * - [commit]       – Text an aktives Ziel (Auto-Korrektur, Vorhersage-Buchführung)
+ * - [commit]       – Text an aktives Ziel (Vorhersage-Buchführung)
  * - [commitToApp]  – direktes Einfügen ins App-Feld (Clipboard/Editor-Load)
  * - [deleteLastWord] – Wortlöschung + Vorhersage-Reset
  * Reine Delegation, keine View-Abhängigkeit → Verhalten unverändert.
@@ -23,26 +23,23 @@ class TextCommitController(private val host: Host) {
 
     fun commit(text: String) {
         host.haptic()
-        // Aktive Autokorrektur (v0.9.1): Space nach unbekanntem Wort → Wort
-        // ersetzen, wenn ein klarer Wörterbuch-Kandidat existiert (nur App-Felder;
-        // Editor/Terminal buchen ihren Text selbst).
-        if (text == " " && host.inputRouter?.isApp == true &&
-            host.predictionManager?.autoCorrectBeforeSpace() == true
-        ) {
-            host.consumeSingleShift()
-            host.updateSuggestions()
-            return
-        }
         host.inputRouter?.insert(text)
         // Wortvorhersage-Buchführung: Buchstaben sammeln, Abschluss lernen
         val pm = host.predictionManager
         if (pm != null) {
-            if (text.length == 1 && text[0].isLetter()) {
-                pm.onCharacter(text)
-            } else if (text == " " || text == "." || text == "\n") {
-                pm.onWordCompleted()
-            } else if (pm.currentTypedWord.isNotEmpty() && !text[0].isLetter()) {
-                pm.onWordCompleted()
+            when {
+                // G5: leerer Commit (defensiv, z. B. Taste ohne Hauptbuchstaben)
+                // ändert die Buchführung nicht — der alte letzte Zweig griff sonst
+                // mit text[0] auf einen leeren String zu (StringIndexOutOfBounds).
+                text.isEmpty() -> Unit
+                text.length == 1 && text[0].isLetter() -> {
+                    // Passwort-/No-Learning-Felder: Zeichen zwar ins Zielfeld
+                    // schreiben, aber niemals in den Wortpuffer uebernehmen.
+                    // reset() verwirft zusaetzlich Reste eines vorherigen Feldes.
+                    if (pm.isFieldProcessingAllowed()) pm.onCharacter(text) else pm.reset()
+                }
+                text == " " || text == "." || text == "\n" -> pm.onWordCompleted()
+                pm.currentTypedWord.isNotEmpty() && !text[0].isLetter() -> pm.onWordCompleted()
             }
         }
         host.consumeSingleShift()

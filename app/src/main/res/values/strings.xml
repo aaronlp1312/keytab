@@ -1,28 +1,28 @@
 <resources>
     <string name="app_name">KeyTab</string>
     <string name="ime_label">KeyTab Keyboard</string>
-    <string name="tab_files">Files</string>
-    <string name="tab_keyboard">abc</string>
-            <string name="ime_tab_letters">abc</string>
+    <string name="ime_tab_letters">abc</string>
     <string name="ime_tab_files">Files</string>
-    <string name="ime_tab_editor">Editor</string>
-    <string name="clip_add">＋ Add</string>
-    <string name="clip_hint_empty">No entries yet — copy something, then tap 📋.</string>
-    <string name="clip_pick_title">Clipboard history</string>
-    <string name="editor_save">⤓ Save</string>
-    <string name="editor_load">⤒ Load</string>
-    <string name="editor_hint">Type here …</string>
+    <!-- Gross geschrieben, damit sich die Beschriftung vom Menue-Eintrag
+         „Editor“ unterscheidet (User-Wunsch 2026-11-06). -->
+    <string name="ime_tab_editor">EDITOR</string>
+    <string name="clip_hint_empty">No entries yet – copy something and tap 📋.</string>
+    <string name="editor_save">💾 Save</string>
+    <string name="editor_load">📂 Load</string>
+    <string name="editor_hint">Type text here …</string>
     <string name="new_tab">＋</string>
     <string name="up_dir">▲</string>
-    <string name="keyboard_not_enabled">KeyTab is not enabled as a keyboard yet.</string>
     <string name="enable_keyboard">Enable keyboard</string>
     <string name="switch_keyboard">Switch keyboard</string>
-    <string name="hint_tab_key">TAB sends KEYCODE_TAB — perfect for Termux &amp; SSH.</string>
-    <string name="key_tab_label">⇥</string>
     <string name="key_shift_label">⇧</string>
     <string name="key_del_label">⌫</string>
     <string name="key_space_label">␣</string>
     <string name="key_toggle_letters">abc</string>
+    <!-- Beschriftungen des ?123-Schalters: er zeigt immer die *naechste* Ebene
+         (abc -> ?123 -> abc). Siehe SymbolPlane.
+         Das "?" ist escaped (\?), sonst liest aapt2 "?123" als Theme-Attribut-
+         Referenz und der Resource-Link scheitert ("resource attr/123 not found"). -->
+    <string name="key_toggle_symbols">\?123</string>
     <string name="key_enter_label">↵</string>
     <string name="close_tab">✕</string>
     <string name="app_subtitle">Keyboard with tabbed file manager</string>
@@ -30,37 +30,51 @@
     <string name="settings_version_label">Version %1$s</string>
     <string name="settings_section_keyboard">⌨️ Keyboard</string>
     <string name="settings_section_options">⚙️ Options</string>
+    <string name="settings_section_trail">🌊 Trail (typing trace)</string>
+    <string name="settings_trail_hint">On/off, steps and match marking – the same options as in the theme settings. Changes take effect in the keyboard immediately.</string>
     <string name="settings_section_storage">💾 Storage &amp; config</string>
     <string name="settings_section_test">🧪 Test area</string>
     <string name="settings_test_hint">Type here to test the keyboard …</string>
-    <string name="editor_clip_pasted">Clipboard inserted</string>
-    <string name="editor_clip_empty">Clipboard is empty</string>
-    <string name="ime_tab_files_desc">Tabbed file manager — multiple tabs, navigation, open files</string>
-    <string name="theme_label">Theme</string>
-    <string name="theme_dark">🌙 Dark</string>
-    <string name="theme_light">☀️ Light</string>
-    <string name="storage_denied">Storage access denied — grant permission in settings.</string>
+    <!-- Dateizugriff: Status + gezielte Freigabe (F-Droid-Review 2026-10-06) -->
+    <string name="settings_storage_grant">🔓 Grant file access</string>
+    <string name="settings_storage_granted">Granted – the Files tab can list files.</string>
+    <!-- Android 13+ gibt über READ_MEDIA_IMAGES nur Bilder frei: der Status sagt das,
+         statt „kann Dateien auflisten“ zu versprechen (F-Droid-Testerbericht
+         2026-10-13, junkerderprovinz: nur .png sichtbar, PDF/ZIP/XLSX fehlten). -->
+    <string name="settings_storage_granted_media">Granted – the Files tab lists folders and pictures.</string>
+    <!-- Ordnerzugriff (SAF, ab v0.24): ersetzt „All-files access“ (v0.19–v0.23). -->
+    <string name="settings_storage_all_files">Folder access – the Files tab lists every file type in the chosen folder.</string>
+    <string name="settings_storage_all_files_grant">📂 Choose folder (all file types)</string>
+    <string name="settings_all_files_title">Folder access</string>
+    <string name="settings_all_files_message">Without a chosen folder, Android 13+ only exposes folders and pictures in the Files tab (PDF, ZIP, XLSX … stay hidden). Pick a folder and the Files tab can list, open and edit any file inside it – including real paths for Termux. KeyTab has no INTERNET permission, so no file can leave the device. The next screen is the system folder picker – you can change or revoke the folder there at any time.</string>
+    <string name="settings_all_files_open">Choose folder</string>
+    <string name="settings_storage_partial">Only selected photos – folders outside the selection stay hidden.</string>
+    <string name="settings_storage_missing">Not granted – the Files tab shows folders only.</string>
+    <string name="settings_storage_denied">Not granted – you can grant file access any time.</string>
+    <string name="settings_open_app_settings">App settings</string>
     <string name="btn_back_label">‹</string>
     <string name="btn_up_label">▲</string>
 
     <!-- File manager (IME) -->
     <string name="fm_loading">Loading…</string>
-    <string name="fm_no_storage_access">No storage access — open the KeyTab app for permission.</string>
+    <string name="fm_no_storage_access">No storage access – open the KeyTab app and tap „Grant file access“.</string>
     <string name="fm_entry_dir">Folder</string>
     <string name="fm_dir_summary">%1$d folders · %2$d files</string>
+    <!-- Wird auf Android 13+ statt fm_dir_summary gezeigt, sobald Dateizugriff
+         erteilt ist: dann sind nur Ordner und Bilder sichtbar (READ_MEDIA_IMAGES). -->
+    <string name="fm_dir_summary_media">%1$d folders · %2$d files – Android 13+ exposes pictures only</string>
     <string name="fm_open_no_app">No app to open: %1$s</string>
 
     <!-- Editor -->
     <string name="editor_saved">Saved: %1$s</string>
-    <string name="editor_save_failed">Save failed: %1$s</string>
+    <string name="editor_save_failed">Saving failed: %1$s</string>
     <string name="editor_loaded">Loaded: %1$s</string>
     <string name="editor_file_empty">File is empty</string>
-    <string name="editor_load_failed">Load failed: %1$s</string>
+    <string name="editor_load_failed">Loading failed: %1$s</string>
 
     <!-- Clipboard -->
-    <string name="clip_empty">Clipboard is empty</string>
-    <string name="clip_hint_count">%1$d entries · tap = insert</string>
     <string name="clip_entry_actions">Clipboard entry</string>
+    <string name="clip_history_save_failed">Clipboard history could not be saved</string>
     <string name="clip_add_to_snippet">Add to snippets</string>
 
     <!-- Files: long-press context menu -->
@@ -78,18 +92,14 @@
     <string name="settings_num_row">Number row above letters</string>
     <string name="settings_num_row_on">Number row enabled</string>
     <string name="settings_num_row_off">Number row disabled</string>
-    <string name="settings_term_tab">Terminal tab in keyboard</string>
-    <string name="settings_term_on">Terminal tab enabled</string>
-    <string name="settings_term_off">Terminal tab disabled</string>
     <string name="settings_suggestions">Word suggestions (click = insert)</string>
     <string name="settings_suggestions_on">Suggestions enabled</string>
     <string name="settings_suggestions_off">Suggestions disabled</string>
-    <string name="settings_emoji">Emoji suggestions (optional, appended to word suggestions)</string>
+    <string name="settings_emoji">Emoji catalog</string>
     <string name="sug_back_desc">Back to word suggestions</string>
     <string name="sug_grid_desc">Select from full emoji catalog</string>
+    <string name="key_maximize_label">⇲</string>
     <string name="sug_hide_desc">Hide keyboard</string>
-    <string name="settings_emoji_on">Emoji suggestions enabled</string>
-    <string name="settings_emoji_off">Emoji suggestions disabled</string>
 
     <string name="settings_dynamic_keys">Dynamic key size (likely keys bigger)</string>
     <string name="settings_dynamic_keys_on">Dynamic key sizing enabled</string>
@@ -97,29 +107,29 @@
     <string name="settings_swipe">Swipe typing (glide over keys, offline)</string>
     <string name="settings_swipe_on">Swipe typing enabled</string>
     <string name="settings_swipe_off">Swipe typing disabled</string>
+    <string name="editor_tab_menu_title">Editor</string>
+    <string name="editor_tab_close_all">Close all</string>
+    <string name="editor_tab_new_file">New file</string>
+    <string name="editor_tab_save_current">Save current</string>
+    <string name="editor_tab_reload">Reload</string>
     <string name="settings_update_config">⚙️ Write config (keytab_config.txt)</string>
+    <string name="settings_cleanup_learned_dictionary">🧹 Check learned dictionary</string>
+    <string name="settings_cleanup_dictionary_title">Learned dictionary</string>
+    <string name="settings_cleanup_dictionary_empty">No suspicious learned entries found.</string>
+    <string name="settings_cleanup_dictionary_found">%1$d suspicious learned entries found. Delete them?</string>
+    <string name="settings_cleanup_dictionary_done">Learned dictionary cleaned: %1$d entries removed.</string>
+    <string name="settings_cleanup_dictionary_failed">The learned dictionary could not be cleaned.</string>
     <string name="config_ready">Config ready: %1$s</string>
-    <string name="config_exists">file already exists — edit values directly, effective on next keyboard open</string>
-    <string name="terminal_start_failed">Could not start shell.</string>
-    <string name="terminal_shell_dead">Shell is not running.</string>
-    <string name="ime_tab_editor_short">Editor</string>
+    <string name="ime_tab_editor_short">EDITOR</string>
     <string name="ime_tab_clip_short">Clip</string>
-    <string name="ime_tab_term_short">Term</string>
     <string name="ime_tab_snip_short">Snip</string>
     <string name="settings_clip_tab">📋 Clipboard tab</string>
     <string name="settings_snippet_tab">⚡ Snippet tab</string>
     <string name="settings_snippet_tab_on">Snippet tab enabled</string>
     <string name="settings_snippet_tab_off">Snippet tab disabled</string>
-    <string name="snippet_hint_empty">Keine Snippets – keytab_snippets.txt im Files-Tab anlegen (Format: name = text)</string>
-    <string name="snip_add">＋ Neu</string>
-    <string name="snip_edit">✎ Bearbeiten</string>
-    <string name="snip_save">Speichern</string>
-    <string name="snip_cancel">Abbrechen</string>
-    <string name="snip_name_hint">Name</string>
-    <string name="snip_text_hint">Text / Befehl</string>
-    <string name="snip_added">Snippet hinzugefügt</string>
-    <string name="snip_added_from_clip">Aus Zwischenablage als Snippet hinzugefügt</string>
-    <string name="snip_saved">Snippets gespeichert</string>
+    <string name="snippet_hint_empty">No snippets — create keytab_snippets.txt in the Files tab (format: name = text)</string>
+    <string name="snip_edit">✎ Edit</string>
+    <string name="snip_added_from_clip">Added to snippets from clipboard</string>
     <string name="settings_clip_tab_on">Clipboard tab enabled</string>
     <string name="settings_clip_tab_off">Clipboard tab disabled</string>
     <string name="clip_clear">🗑 Clear</string>
@@ -129,22 +139,12 @@
     <string name="editor_copy">⎘</string>
     <string name="editor_reload">↻</string>
     <string name="editor_sent_to_app">Inserted into app</string>
-    <string name="editor_cleared">Editor cleared</string>
     <string name="editor_copied">Copied to clipboard</string>
     <string name="editor_empty_nothing">Editor is empty</string>
     <!-- Editor: Ordnerauswahl beim Laden -->
-    <string name="editor_load_title">⤒ Load file</string>
-    <string name="theme_section_theme">Theme</string>
-    <string name="theme_section_gradient">Gradient</string>
+    <string name="editor_load_title">📂 Load file</string>
     <string name="theme_section_colors">Colors</string>
     <string name="theme_section_preview">Preview</string>
-    <string name="theme_pick_sun">Sun (Light)</string>
-    <string name="theme_pick_moon">Moon (Dark)</string>
-    <string name="theme_color_bg">Background</string>
-    <string name="theme_color_key">Taste</string>
-    <string name="theme_color_hl">Highlight</string>
-    <string name="theme_color_text">Text color</string>
-    <string name="theme_color_gaming">Hervorhebung</string>
     <string name="theme_color_trail">Trail</string>
     <string name="settings_gradient_color1">Color 1 (top)</string>
     <string name="settings_gradient_color2">Color 2 (bottom)</string>
@@ -152,34 +152,36 @@
     <string name="gradient_mode_invert">Inverted</string>
     <string name="gradient_mode_radial">Radial</string>
     <string name="theme_export">Export Theme</string>
-    <string name="theme_export_toast">Theme-Farben exportiert nach: %s</string>
+    <string name="theme_export_toast">Theme colors exported to: %s</string>
+    <string name="theme_export_fail">Export failed — theme colors could not be written</string>
     <string name="theme_import">Import Theme</string>
-    <string name="theme_import_ok">Theme importiert (theme-export.json)</string>
-    <string name="theme_import_fail">Import fehlgeschlagen – theme-export.json nicht gefunden/ungültig</string>
-    <string name="theme_done">Done</string>
-    <string name="theme_preview_word">word suggestion</string>
+    <string name="theme_import_ok">Theme imported (theme-export.json)</string>
+    <string name="theme_import_fail">Import failed — theme-export.json not found/invalid</string>
     <string name="theme_settings_title">🎨 Theme settings</string>
     <string name="settings_theme_button">🎨 Theme settings</string>
-    <string name="theme_longpress_hint">Long-press ☀/☾ on the keyboard opens this page too. Default look = 0.9.7 (no gradient/colors until you set them).</string>
-    <string name="theme_brightness">Brightness</string>
-    <string name="theme_alpha">Alpha</string>
-    <string name="theme_section_gaming">Likely Highlighting</string>
-    <string name="theme_section_trail">Trail (Tipp trace)</string>
-    <string name="theme_gaming_toggle">🎯 Nächste Taste hervorheben</string>
-    <string name="theme_gaming_effect">✨ Effekt bei Vervollständigung</string>
-    <string name="theme_gaming_hint">Die wahrscheinlichste nächste Taste wird hervorgehoben; sobald das getippte Wort dem Top-Vorschlag entspricht, gibt es einen Puls-Effekt.</string>
-    <string name="theme_trail_toggle">🌊 Tippspur (Trail)</string>
-    <string name="theme_trail_hint">Der zuletzt geklickte Buchstabe wird farblich markiert und mit jeder neuen Eingabe stufenweise weniger sichtbar, bis er ganz verschwindet. Standardfarbe: Blau. In Passwort-Feldern bleibt die Spur aus.</string>
-    <string name="theme_trail_steps">Stufen: %1$d</string>
-    <string name="theme_trail_trace_toggle">✅ Vorschlag-Treffer grün markieren</string>
-    <string name="theme_trail_trace_hint">Passt das getippte Wort genau zum obersten Vorschlag, werden seine Buchstaben kurz grün markiert. Es wird nichts geändert — nur eine Bestätigung. Nur in normalen Textfeldern.</string>
+    <string name="theme_section_trail">Trail (typing trace)</string>
+    <string name="theme_trail_toggle">🌊 Typing Trail</string>
+    <string name="theme_trail_hint">The last clicked letter is highlighted and fades step by step with each new input until it disappears completely. Default color: Blue. The trail stays off in password fields.</string>
+    <string name="theme_trail_steps">Steps: %1$d</string>
+    <string name="theme_trail_trace_toggle">✅ Green-mark suggestion matches</string>
+    <string name="theme_trail_trace_hint">When the typed word matches the top suggestion exactly, its letters are briefly marked green. Nothing is changed — it is only a confirmation. Normal text fields only.</string>
     <string name="theme_reset">Reset</string>
-    <string name="theme_gradient_hint">Farbe 1 / Farbe 2 und deren Alpha stellst du im Farbwahlrad unten ein (Ziel „Farbe 1/2").</string>
+    <string name="theme_gradient_hint">Set color 1 / color 2 and their alpha in the color wheel below (target “color 1/2”).</string>
     <string name="editor_pick_parent">▲ …</string>
     <string name="editor_pick_empty">Empty folder</string>
-    <string name="terminal_send">Send</string>
-    <string name="terminal_hint">command…</string>
     <string name="settings_language_label">Keyboard language</string>
-    <string name="settings_suggestions_label">Suggestions</string>
     <string name="language_changed_to">Language: %1$s</string>
+    <string name="theme_preview_suggestion">Suggestion</string>
+    <string name="fm_overwrite_title">Overwrite?</string>
+    <string name="fm_overwrite_message">%1$s already exists. Overwrite it?</string>
+    <string name="fm_paste_into_self">Cannot paste: the target is inside the source folder (%1$s).</string>
+    <string name="fm_copy_content_failed">Not copied (file too large): %1$s</string>
+    <string name="dialog_unavailable">Dialog not available right now — please tap again.</string>
+    <string name="editor_file_too_large">File too large for the editor (max. 1 MB): %1$s</string>
+    <string name="fm_open_outside">Cannot share files outside the app\'s folders: %1$s</string>
+    <string name="fm_open_in_editor">Open in editor</string>
+    <string name="fm_split_mode">Modus</string>
+    <string name="fm_split_toast">Geteilte Ansicht noch nicht verfügbar</string>
+    <string name="clip_entry_too_large">Clipboard entry too large — not added (max. 100 KB).</string>
+    <string name="snip_from_clip_too_large">Clipboard text too large for a snippet (max. 100 KB).</string>
 </resources>

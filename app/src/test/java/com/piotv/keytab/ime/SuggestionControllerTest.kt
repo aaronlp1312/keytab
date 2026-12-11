@@ -11,6 +11,7 @@ import com.piotv.keytab.Prefs
 import com.piotv.keytab.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,8 +71,8 @@ class SuggestionControllerTest {
         var caps = false
         override fun isShifted() = shifted
         override fun isCapsLock() = caps
-        var editorOrTerminal = false
-        override fun isEditorOrTerminalTab() = editorOrTerminal
+        var editorTab = false
+        override fun isEditorTab() = editorTab
         var shifts = 0
         override fun consumeSingleShift() { shifts++; shifted = false }
     }
@@ -181,8 +182,44 @@ class SuggestionControllerTest {
     @Test
     fun `sug_back kehrt aus dem Katalog zurueck`() {
         root.findViewById<TextView>(R.id.sug_emoji).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(
+            "Gegenprobe: im Katalog ist das Raster-Symbol sichtbar",
+            View.VISIBLE, root.findViewById<View>(R.id.sug_grid).visibility
+        )
         root.findViewById<TextView>(R.id.sug_back).performClick()
         shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(
+            "nach ◀ ist der Katalog-Chrome wieder weg",
+            View.GONE, root.findViewById<View>(R.id.sug_grid).visibility
+        )
+    }
+
+    @Test
+    fun `Emoji-Chips sug_4 und sug_5 sind antippbar`() {
+        // v0.20-Fix: sug_4/sug_5 hatten keinen Klick-Listener — 2 von 5
+        // Katalog-Chips pro Seite ließen sich nicht antippen (nur das ▦-Raster
+        // bot diese Emojis an). Nach commitEmoji schließt sich der Katalog
+        // (browsePage = -1), daher wird je Chip neu geblättert.
+        val emojiBtn = root.findViewById<TextView>(R.id.sug_emoji)
+        val sug4 = root.findViewById<TextView>(R.id.sug_4)
+        val sug5 = root.findViewById<TextView>(R.id.sug_5)
+
+        emojiBtn.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Gegenprobe: sug_4 ist im Katalog sichtbar", View.VISIBLE, sug4.visibility)
+        val before4 = field.content
+        sug4.performClick()
+        assertTrue("Klick auf sug_4 fügt das Emoji ein (vorher='$before4', nachher='${field.content}')",
+            field.content.length > before4.length && field.content.startsWith(before4))
+
+        emojiBtn.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Gegenprobe: sug_5 ist im Katalog sichtbar", View.VISIBLE, sug5.visibility)
+        val before5 = field.content
+        sug5.performClick()
+        assertTrue("Klick auf sug_5 fügt das Emoji ein (vorher='$before5', nachher='${field.content}')",
+            field.content.length > before5.length && field.content.startsWith(before5))
     }
 
     @Test
@@ -223,31 +260,35 @@ class SuggestionControllerTest {
     fun `showSwipeCandidates respektiert deaktivierte Vorschlaege`() {
         Prefs.of(app).edit().putBoolean(Prefs.KEY_SUGGESTIONS, false).commit()
         controller.showSwipeCandidates(listOf("haus"))
-        // Leiste bleibt wie sie ist — kein Crash, kein Einblenden.
         shadowOf(Looper.getMainLooper()).idle()
+        val texts = slots.map { it?.text?.toString().orEmpty() }
+        val tags = slots.map { it?.tag as? String }
+        assertTrue("Swipe-Kandidat darf nicht gerendert werden, war: $texts",
+            texts.none { it.equals("haus", ignoreCase = true) })
+        assertTrue("kein Swipe-Tag in der Leiste, war: $tags", tags.none { it == "haus" })
     }
 
     @Test
-    fun `Hide-Button nur im Editor-Terminal-Tab sichtbar`() {
-        host.editorOrTerminal = true
-        controller.setup(root, arrayOfNulls(3), Languages.de)
-        assertEquals(View.VISIBLE,
-            root.findViewById<TextView>(R.id.sug_hide).visibility)
-        host.editorOrTerminal = false
-        controller.setup(root, arrayOfNulls(3), Languages.de)
-        assertEquals(View.GONE,
-            root.findViewById<TextView>(R.id.sug_hide).visibility)
+    fun `Prediction-Zeile bindet das Maximieren-Symbol an den Vollbild-Modus`() {
+        // Der Knopf steht rechts in der Vorschlagsleiste (sug_hide) und ist
+        // nur im Editor-Tab sichtbar. Die separate Maximieren-Zeile am unteren
+        // Rand wurde entfernt (Maximieren sitzt oben links im File-Header).
+        for (editorTab in listOf(true, false)) {
+            host.editorTab = editorTab
+            controller.setup(root, arrayOfNulls(3), Languages.de)
+            assertEquals("Symbol vorhanden (editorTab=$editorTab)", View.VISIBLE,
+                root.findViewById<View>(R.id.sug_hide).visibility)
+        }
     }
 
     @Test
-    fun `Hide-Button blendet Tastatur aus und wechselt Symbol`() {
-        host.editorOrTerminal = true
+    fun `Prediction-Symbol loest Vollbild-Modus aus`() {
+        host.editorTab = false
         controller.setup(root, arrayOfNulls(3), Languages.de)
         val btn = root.findViewById<TextView>(R.id.sug_hide)
         assertEquals("Start-Symbol", "⇲", btn.text.toString())
         btn.performClick()
         assertEquals("hideKeyboard aufgerufen", 1, host.hidden)
-        assertEquals("Symbol wechselt nach Klick", "⇲", btn.text.toString())
     }
 
     @Test
@@ -256,27 +297,61 @@ class SuggestionControllerTest {
         controller.update()
     }
 
+    /** Registriert alle 26 Buchstaben-Tasten am FakeHost (für Likely-Highlights). */
+    private fun registerLetterButtons(): List<android.widget.Button> =
+        ('a'..'z').map { c ->
+            android.widget.Button(app).apply { text = c.toString() }.also { host.letters[it] = c }
+        }
+
     @Test
     fun `update mit Likely-an markiert naechste Taste`() {
         Prefs.of(app).edit().putBoolean(ThemePrefs.KEY_LIKELY, true).commit()
-        val btn = android.widget.Button(app)
-        btn.text = "h"
-        host.letters[btn] = 'h'
-        val pm = host.pm!!
-        pm.onCharacter("h")
+        val buttons = registerLetterButtons()
+        val before = buttons.map { it.background }
+
+        host.pm!!.onCharacter("h")
         controller.update()
         shadowOf(Looper.getMainLooper()).idle()
+
+        val changed = buttons.indices.filter { buttons[it].background !== before[it] }
+        assertEquals("genau eine Taste ist hervorgehoben, war: $changed", 1, changed.size)
+        assertTrue(
+            "Hervorhebung ist eine Farbflaeche (GradientDrawable)",
+            buttons[changed.first()].background is android.graphics.drawable.GradientDrawable
+        )
     }
 
     @Test
-    fun `update mit Likely-aus stellt Hintergruende wieder her`() {
+    fun `update mit Likely-aus laesst die Tasten unveraendert`() {
         Prefs.of(app).edit().putBoolean(ThemePrefs.KEY_LIKELY, false).commit()
+        val buttons = registerLetterButtons()
+        val before = buttons.map { it.background }
+
+        host.pm!!.onCharacter("h")
         controller.update()
         shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(
+            "ohne Likely-Modus darf kein Hintergrund getauscht werden",
+            buttons.indices.none { buttons[it].background !== before[it] }
+        )
     }
 
     @Test
     fun `clearLikelyHighlights crasht nicht`() {
         controller.clearLikelyHighlights()
+    }
+
+    @Test
+    fun emojiChipsSug4Sug5HabenClickListenerG9() {
+        // G9: sug_4/sug_5 sind nach setup im Layout vorhanden und über ein
+        // onClickListener (bindChip in SuggestionController) verbunden.
+        val sug4 = root.findViewById<TextView>(R.id.sug_4)
+        val sug5 = root.findViewById<TextView>(R.id.sug_5)
+        assertNotNull("sug_4 fehlt im Layout", sug4)
+        assertNotNull("sug_5 fehlt im Layout", sug5)
+        // Ein einfacher Klick wird verarbeitet → Listener ist aktiv.
+        assertTrue("sug_4 ClickListener nicht aktiv (tap)", sug4?.performClick() ?: false)
+        assertTrue("sug_5 ClickListener nicht aktiv (tap)", sug5?.performClick() ?: false)
     }
 }

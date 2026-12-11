@@ -1,24 +1,10 @@
 package com.piotv.keytab.ime
 
 import android.content.SharedPreferences
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.drawable.GradientDrawable
-import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
-import com.piotv.keytab.R
 
 /**
- * Swipe-Manager (v0.11): Schaltplan-Preview (passiv) + Swipe-Eingabe (aktiv).
- *
- * **Preview** ([applyPreview]): die wahrscheinlichen Folge-Tasten des aktuell
- * getippten Worts werden als verbundener Pfad sichtbar – Knoten = skalierte
- * Tasten in der Pfad-Farbe (`KIND_SWIPE`), Kanten = Verbindungslinien
- * (`KIND_SWIPE_EDGE`) unter den Tasten. Nutzt dieselbe Foreground-Overlay-
- * Technik wie [TrailManager] (Button.background bleibt unberührt) plus ein
- * eigenes Overlay-View für die Kanten.
+ * Swipe-Manager (v0.11): Swipe-Eingabe.
  *
  * **Swipe-Eingabe** ([startSwipe]/[onSwipeMove]/[onSwipeRelease]): der Finger
  * gleitet über die Tastatur; die gefahrene Route wird gesampelt und vom
@@ -34,17 +20,12 @@ class SwipeManager(
     private val prefs: SharedPreferences,
     private val baseLetters: Map<Button, Char>
 ) {
-    /** Aktuelle Preview-Knoten (lowercase Buchstaben). Leer = kein Pfad. */
-    private var previewNodes: List<Char> = emptyList()
-    /** Original-Hintergründe der als Knoten gefärbten Tasten (Restore). */
-    private val nodeBackgrounds = mutableListOf<Pair<Button, android.graphics.drawable.Drawable>>()
-    /** Overlay-View für die Kanten (wird unter die Tasten gelegt). */
-    private var edgeOverlay: EdgeOverlay? = null
-
     // Swipe-Eingabe-Sampling (nur wenn Swipe aktiv)
     private val swipeSamples = mutableListOf<SwipePathLogic.Sample>()
     private var swipeStartLoc: SwipePathLogic.Sample? = null
     private var lastKeyCenter: Char? = null
+    /** Gecachte Tasten-Zentren für die Dauer einer Geste (v0.16, siehe [centers]). */
+    private var cachedCenters: List<SwipePathLogic.KeyCenter>? = null
 
     /** Aktiver Feld-Info (Passwort-Schutz). null = unbekannt → Swipe erlaubt. */
     var editorInfo: android.view.inputmethod.EditorInfo? = null
@@ -53,7 +34,6 @@ class SwipeManager(
                 field?.imeOptions != info?.imeOptions
             ) {
                 field = info
-                clearPreview()
             }
         }
 
@@ -61,9 +41,18 @@ class SwipeManager(
     fun swipeEnabled(): Boolean =
         com.piotv.keytab.Prefs.KEY_SWIPE.let { prefs.getBoolean(it, false) }
 
-    /** Schaltplan-Preview aktiv? (Pref). */
-    fun previewEnabled(): Boolean =
-        com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW.let { prefs.getBoolean(it, false) }
+    /**
+     * Darf Swipe in diesem Feld überhaupt greifen? (N17)
+     *
+     * `swipeEnabled()` beantwortet nur die Pref-Frage. Die **Feldregel**
+     * (Passwort-Felder, `IME_FLAG_NO_PERSONALIZED_LEARNING`) ist davon getrennt
+     * — der Aufrufer braucht aber beides zusammen: sonst wuerde der Long-Press
+     * in einem Passwortfeld den Auto-Select-Zweig nehmen (erster Buchstabe des
+     * Sonderzeichen-Satzes wird sofort committet) statt das Auswahl-Popup zu
+     * oeffnen — und damit im Passwortfeld Text eintragen.
+     */
+    fun swipeAllowedInField(): Boolean =
+        swipeEnabled() && SwipePathLogic.isSwipeAllowed(editorInfo)
 
     /**
      * Swipe-Eingabe beginnen. [x]/[y] = Abgriff-Koordinaten (Fenster-Relativ).
@@ -75,13 +64,12 @@ class SwipeManager(
         swipeSamples.clear()
         swipeStartLoc = SwipePathLogic.Sample(x, y)
         lastKeyCenter = null
+        cachedCenters = null // frische Zentren pro Geste (v0.16)
     }
 
     /**
      * Ersten Tastenabgriff schon beim Drücken vorbelegen: die gedrückte Taste
-     * wird zum ersten Routen-Sample. Damit kann [applySwipeLikely] die
-     * most-likely-Ziele **sofort** anzeigen (noch bevor der Finger sich bewegt
-     * hat) — der Nutzer sieht, wohin er fahren soll.
+     * wird zum ersten Routen-Sample.
      *
      * Wichtig: Das Sample zählt NICHT als „gewischt“ — ein reiner Tap hat genau
      * dieses eine Sample und wird vom Aufrufer über [hasSwiped] als Tap erkannt
@@ -150,11 +138,12 @@ class SwipeManager(
         swipeSamples.clear()
         swipeStartLoc = null
         lastKeyCenter = null
+        cachedCenters = null
 
         if (!swipeEnabled() || samples.isEmpty()) return emptyList()
         if (!SwipePathLogic.isSwipeAllowed(editorInfo)) return emptyList()
 
-        val route = SwipePathLogic.pathLetters(samples, centersFor(baseLetters))
+        val route = SwipePathLogic.pathLetters(samples, centers())
         if (route.isEmpty()) return emptyList()
 
         val scored = SwipeScorer.score(route, engine)
@@ -163,7 +152,7 @@ class SwipeManager(
         // Kein Wörterbuch-Treffer: die gefahrene Route ist selbst das Wort.
         // Minimaler Score (0.01) sorgt dafür, dass Kandidaten angezeigt werden
         // (sortiert hinten) ohne Auto-Commit — der Nutzer kann dennoch tippen.
-        return listOf(SwipeScorer.Candidate(route, 0.01))
+        return listOf(SwipeScorer.Candidate(route, MIN_CANDIDATE_SCORE))
     }
 
     /**
@@ -173,175 +162,9 @@ class SwipeManager(
     fun autoCommitCandidate(candidates: List<SwipeScorer.Candidate>): String? =
         SwipeScorer.autoCommit(candidates)?.lowercase()
 
-    /** Schaltplan-Preview aufbauen (passiv): Knoten-Färbung + Kanten. */
-    fun applyPreview(nodes: List<Char>) {
-        clearPreview()
-        if (!previewEnabled()) return
-        if (!SwipePathLogic.isSwipeAllowed(editorInfo)) return
-        if (nodes.isEmpty()) return
-        previewNodes = nodes
-        val color = ThemePrefs.swipeColor(prefs)
-        val dip = baseDip()
-        for ((btn, letter) in baseLetters) {
-            if (nodes.contains(letter.lowercaseChar())) {
-                nodeBackgrounds.add(btn to btn.background)
-                btn.background = GradientDrawable().apply {
-                    cornerRadius = 8f * dip
-                    setColor(color)
-                }
-            }
-        }
-        drawEdges()
-    }
-
-    /**
-     * Während des Wischens (aktiv): die wahrscheinlichen Folge-Tasten der
-     * bisher gefahrenen Route in der Likely-Grün-Farbe markieren — wie das
-     * normale Likely-Highlighting beim Tippen, aber datengetrieben aus der
-     * Swipe-Route statt aus getippten Vorschlägen. Unabhängig vom Schaltplan-
-     * Preview-Pref (das ist eine separate, experimentelle Anzeige); nutzt
-     * denselben Restore-Mechanismus wie [applyPreview] (nodeBackgrounds).
-     *
-     * Wird pro Tastenwechsel (neues Sample) vom KeyboardBinder aufgerufen.
-     * Leere Route / keine Engine / Passwort-Feld → nichts (alte Marks bleiben).
-     */
-    /**
-     * Während des Swipens die wahrscheinlichen Folge-Tasten (most-likely) der
-     * bisherigen Route als Schaltplan anzeigen – Knoten in der Likely-Farbe
-     * (KIND_LIKELY) plus Kanten ([drawEdges]), damit der Finger dem Pfad folgen
-     * kann. Die Likely-Knoten landen in [previewNodes] und sind über
-     * [wasLikelyHit] abfragbar (gegen den Stand **vor** dem nächsten Treffer).
-     *
-     * Früher wurde hier abgebrochen, wenn die passive Schaltplan-Preview jemals
-     * an war (`previewNodes.isNotEmpty() && previewEnabled()`) – dann erschienen
-     * im Swipe keine most-likely-Ziele mehr. Der Guard ist entfernt: während des
-     * Swipens ist diese Anzeige maßgeblich, eine passive Tip-Preview wird durch
-     * [clearPreview] sauber abgelöst.
-     */
-    fun applySwipeLikely() {
-        clearPreview()
-        if (!SwipePathLogic.isSwipeAllowed(editorInfo)) return
-        val route = SwipePathLogic.pathLetters(swipeSamples, centersFor(baseLetters))
-        if (route.isEmpty()) return
-        val engine = engine ?: return
-        // Kandidaten aus der bisherigen Route → wahrscheinliche nächste Tasten.
-        val candidates = SwipeScorer.score(route, engine)
-        if (candidates.isEmpty()) return
-        val nodes = SwipePathLogic.previewNodes(
-            candidates.map { SuggestionEngine.Suggestion(it.word, it.score) },
-            route.length
-        )
-        if (nodes.isEmpty()) return
-        previewNodes = nodes
-        // Likely-Farbe (dieselbe wie beim Tippen: KIND_LIKELY). Dark-Mode und
-        // Default-Farbe aus dem Button-Kontext ableiten; falls kein Button
-        // verfügbar (sollte nicht passieren), harter Light-Default (#4CAF50 grün).
-        val ctx = baseLetters.keys.firstOrNull()?.context
-        val color = if (ctx != null) {
-            val dark = ThemePrefs.isDarkMode(ctx)
-            ThemePrefs.getColor(
-                prefs, dark, ThemePrefs.KIND_LIKELY,
-                ThemePrefs.defaultColor(ctx, dark, ThemePrefs.KIND_LIKELY)
-            )
-        } else 0xFF4CAF50.toInt()
-        val dip = baseDip()
-        for ((btn, letter) in baseLetters) {
-            if (nodes.contains(letter.lowercaseChar())) {
-                nodeBackgrounds.add(btn to btn.background)
-                btn.background = GradientDrawable().apply {
-                    cornerRadius = 8f * dip
-                    setColor(color)
-                }
-            }
-        }
-        // Schaltplan-Kanten zwischen den most-likely-Zielen zeichnen, damit der
-        // Finger dem Pfad folgen kann (konsistent mit der passiven Preview).
-        drawEdges()
-    }
-
-    /**
-     * Wahr, wenn [hit] (der im Swipe gerade erreichte Buchstabe) einer der zuvor
-     * durch [applySwipeLikely] als most-likely angezeigten Folge-Tasten war.
-     *
-     * Aufruf-Reihenfolge im KeyboardBinder (MOVE): [onSwipeMove] →
-     * [wasLikelyHit] → [TrailManager.snap] → [applySwipeLikely]. So greift
-     * [wasLikelyHit] auf die Likely-Knoten, die **vor** dem aktuellen Treffer
-     * galten (vom vorherigen applySwipeLikely-Lauf). Beim ersten Treffer ist
-     * [previewNodes] leer → false (kein grüner Trail, da noch kein Ziel stand).
-     */
-    fun wasLikelyHit(hit: Char): Boolean =
-        SwipePathLogic.isLikelyHit(previewNodes, hit)
-
-    /**
-     * Kanten zwischen aufeinanderfolgenden Preview-Knoten zeichnen.
-     *
-     * **Crash-Fix (Dropbox: NPE in `View.<init>`):** Der Container wird
-     * ausschließlich über den **Root-View** gesucht. `Button.findViewById`
-     * durchsucht nur den *Kind*-Baum einer Taste — ein Button hat keine Kinder,
-     * fand `kb_container` also nie und fiel auf `rootView` zurück. Zusätzlich
-     * wird das Overlay nur in einen **angehängten, gemessenen** Container
-     * gehängt, und der Context wird explizit geprüft: ein null-Context führte
-     * zu `NullPointerException: Context.getResources() on a null object
-     * reference` tief in `View.<init>` und riss die IME beim Tippen ab.
-     */
-    private fun drawEdges() {
-        // Kanten brauchen mindestens zwei Knoten (ein einzelner Knoten hat keine Kante).
-        if (previewNodes.size < 2) { removeEdgeOverlay(); return }
-        val btn0 = baseLetters.keys.firstOrNull() ?: run { removeEdgeOverlay(); return }
-        val root = btn0.rootView
-        val container = root.findViewById<View>(R.id.kb_container) as? ViewGroup
-            ?: (root as? ViewGroup)
-            ?: run { removeEdgeOverlay(); return }
-        // Nur in einen angehängten, gemessenen Container zeichnen: sonst steht
-        // die Geometrie nicht fest (Breite 0) und ein Rebuild reißt es weg.
-        if (!container.isAttachedToWindow || container.width == 0) {
-            removeEdgeOverlay(); return
-        }
-        val ctx = container.context ?: run { removeEdgeOverlay(); return }
-        val rootLoc = IntArray(2)
-        container.getLocationInWindow(rootLoc)
-        val centers = LinkedHashMap<Char, SwipePathLogic.KeyCenter>()
-        for ((btn, letter) in baseLetters) {
-            val loc = IntArray(2)
-            btn.getLocationInWindow(loc)
-            centers[letter.lowercaseChar()] = SwipePathLogic.KeyCenter(
-                letter.lowercaseChar(),
-                loc[0] + btn.width / 2f - rootLoc[0],
-                loc[1] + btn.height / 2f - rootLoc[1]
-            )
-        }
-        val path = Path()
-        var moved = false
-        for (ch in previewNodes) {
-            val c = centers[ch] ?: continue
-            if (!moved) { path.moveTo(c.x, c.y); moved = true }
-            else path.lineTo(c.x, c.y)
-        }
-        if (!moved) { removeEdgeOverlay(); return }
-        // Nicht doppelt einfügen: falls noch ein altes Overlay hängt (z. B. nach
-        // schnell aufeinanderfolgenden Updates), erst entfernen.
-        removeEdgeOverlay()
-        val ov = EdgeOverlay(ctx, path, ThemePrefs.swipeEdgeColor(prefs))
-        container.addView(ov, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT))
-        edgeOverlay = ov
-    }
-
-    /** Hängt das Kanten-Overlay aus dem View-Baum (idempotent, null-sicher). */
-    private fun removeEdgeOverlay() {
-        edgeOverlay?.let { ov -> (ov.parent as? ViewGroup)?.removeView(ov) }
-        edgeOverlay = null
-    }
-
-    /** Entfernt die aktuelle Preview (Knoten + Kanten). */
-    fun clearPreview() {
-        for ((btn, bg) in nodeBackgrounds) {
-            if (btn.isAttachedToWindow) btn.background = bg
-        }
-        nodeBackgrounds.clear()
-        previewNodes = emptyList()
-        removeEdgeOverlay()
+    private companion object {
+        /** Kein Woerterbuch-Treffer: die Route selbst als Kandidat hinten melden. */
+        private const val MIN_CANDIDATE_SCORE = 0.01
     }
 
     /** Setzt die Swipe-Samples zurück (z. B. bei LongPress-Auslösung). */
@@ -349,6 +172,7 @@ class SwipeManager(
         swipeSamples.clear()
         swipeStartLoc = null
         lastKeyCenter = null
+        cachedCenters = null
     }
 
     /** Wahr, wenn aktuell Swipe-Samples gesammelt werden (für Touch-Delegation). */
@@ -362,38 +186,22 @@ class SwipeManager(
      */
     fun hasSwiped(): Boolean = swipeSamples.size >= 2
 
-    private fun baseDip(): Float {
-        val ctx = baseLetters.keys.firstOrNull()?.context ?: return 1f
-        return ctx.resources?.displayMetrics?.density ?: 1f
-    }
-
+    /** @see SwipeKeyGeometry.minSwipeDistPx */
     private fun minSwipeDistPx(): Float =
-        SwipePathLogic.SWIPE_THRESHOLD_DP * baseDip()
+        SwipeKeyGeometry.minSwipeDistPx(baseLetters)
 
     /**
-     * Tasten-Zentren in **Fenster**-Koordinaten (für Sampling & Routen-Ableitung).
-     *
-     * **Konsistenz-Fix (Koordinaten-Mismatch):** Die Touch-Koordinaten aus
-     * [KeyboardBinder] (`btn.getLocationInWindow(loc) + event.x/y`) sind
-     * fenster-relativ. Früher wurden die Zentren hier auf den Container
-     * (`kb_container`) bezogen (Subtraktion der Container-Position), während der
-     * Touch fenster-relativ blieb — dadurch lag die Buchstaben-Erkennung um die
-     * Position der Tab-Leiste daneben (falsche Buchstaben beim Wischen).
-     * Zeichnen ([drawEdges]) rechnet die Container-Relation separat um.
+     * Tasten-Zentren für die aktuelle Geste — einmalig berechnet und für alle
+     * Move-Events derselben Geste wiederverwendet (v0.16). Vorher rief jedes
+     * Move-Event [SwipeKeyGeometry.centersFor] neu auf (~30 × getLocationInWindow
+     * pro Event); jetzt nur noch einmal pro Geste.
      */
-    private fun centersFor(baseLetters: Map<Button, Char>): List<SwipePathLogic.KeyCenter> =
-        baseLetters.mapNotNull { (btn, letter) ->
-            val loc = IntArray(2)
-            btn.getLocationInWindow(loc)
-            SwipePathLogic.KeyCenter(
-                letter.lowercaseChar(),
-                loc[0] + btn.width / 2f,
-                loc[1] + btn.height / 2f
-            )
-        }
+    private fun centers(): List<SwipePathLogic.KeyCenter> =
+        cachedCenters ?: SwipeKeyGeometry.centersFor(baseLetters).also { cachedCenters = it }
 
+    /** @see SwipePathLogic.charAt */
     private fun charAt(x: Float, y: Float): Char? =
-        SwipePathLogic.charAt(x, y, centersFor(baseLetters))
+        SwipePathLogic.charAt(x, y, centers())
 
     /** Setzt die aktuelle Engine (vom Service bei Engine-Ready / Feldwechsel). */
     fun setEngine(e: SuggestionEngine?) { engine = e }
@@ -401,16 +209,4 @@ class SwipeManager(
     /** Aktuelle Engine (vom Service gesetzt). */
     var engine: SuggestionEngine? = null
         private set
-
-    private class EdgeOverlay(context: android.content.Context, val path: Path, color: Int) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-            strokeCap = Paint.Cap.ROUND
-        }
-        override fun onDraw(canvas: Canvas) {
-            canvas.drawPath(path, paint)
-        }
-    }
-} 
+}

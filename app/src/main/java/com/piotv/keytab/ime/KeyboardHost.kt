@@ -11,7 +11,7 @@ import android.widget.Button
  * Jede Rolle erbt von [KeyboardHost] und wird von genau den Modulen konsumiert,
  * die diese Rolle tatsächlich brauchen. Dadurch hängt kein Modul mehr am
  * 25-Member-Interface, sondern nur an den 3–8 Membern seiner Rolle
- * (Interface Segregation, docs/REFACTORING_PLAN.md Phase 7/P3).
+ * (Interface Segregation, Phase 7/P3).
  */
 interface KeyboardHost {
 
@@ -59,7 +59,7 @@ interface ThemeHost : KeyboardHost {
  */
 interface TabHost : KeyboardHost {
 
-    /** Aktiver Input-Router (Ziel: App/Editor/Terminal). */
+    /** Aktiver Input-Router (Ziel: App/Editor). */
     val inputRouter: InputRouter?
 
     /** Long-Press-Popup (für dismiss beim Tab-Wechsel). */
@@ -68,11 +68,17 @@ interface TabHost : KeyboardHost {
     /** Dateimanager-Panel (für show() beim Files-Tab). */
     val fileManagerPanel: FileManagerPanel?
 
-    /** Clipboard-Panel (für onSelected() beim Notes-Tab). */
+    /** Clipboard-Panel (für Auto-Capture ausschließlich beim CLIP-Tab). */
     val clipboardPanel: ClipboardPanel?
 
     /** Snippet-Panel (für onSelected() beim Snip-Tab). */
     val snippetPanel: SnippetPanel?
+
+    /** Editor-Panel (Plakette der offenen Dateien + Aktionen). */
+    val editorPanel: EditorPanel?
+
+    /** Plakette am Editor-Tab aktualisieren (z. B. nach dem Öffnen einer Datei). */
+    fun refreshEditorBadge()
 }
 
 /**
@@ -103,8 +109,8 @@ interface SuggestionHost : KeyboardHost {
     fun isShifted(): Boolean
     fun isCapsLock(): Boolean
 
-    /** Aktiver Tab ist Editor oder Terminal? (⌄-Hide-Button nur dort sichtbar.) */
-    fun isEditorOrTerminalTab(): Boolean
+    /** Aktiver Tab ist Editor? (⌄-Hide-Button nur dort sichtbar.) */
+    fun isEditorTab(): Boolean
 
     /** Einzelne Shift-Aktivierung zurücksetzen (CapsLock bleibt). */
     fun consumeSingleShift()
@@ -139,7 +145,7 @@ interface KeyboardInputHost : KeyboardHost {
     /** Haptisches Feedback auf dem Tastatur-Root. */
     fun haptic()
 
-    /** Text an das aktive Eingabeziel senden (App/Editor/Terminal via Router). */
+    /** Text an das aktive Eingabeziel senden (App/Editor via Router). */
     fun commitText(text: String)
 
     /** Wort vor dem Cursor löschen + Vorhersage reset (Del-LongPress-Repeat). */

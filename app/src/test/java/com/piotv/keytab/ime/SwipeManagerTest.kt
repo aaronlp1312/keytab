@@ -1,10 +1,13 @@
 package com.piotv.keytab.ime
 
 import android.content.Context
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import com.piotv.keytab.Prefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -14,8 +17,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * SwipeManager (Android-bound): Preview-Färbung, Clear, Prefs, Engine-Set,
- * Passwort-Feld-Unterdrückung. Robolectric für Button/Context.
+ * SwipeManager (Android-bound): Prefs, Engine-Set, Passwort-Feld-Unterdrückung.
+ * Robolectric für Button/Context.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -53,64 +56,6 @@ class SwipeManagerTest {
     }
 
     @Test
-    fun `previewEnabled ist default false`() {
-        prefs.edit().clear().apply()
-        assertFalse(manager().previewEnabled())
-    }
-
-    @Test
-    fun `previewEnabled true wenn Pref gesetzt`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        assertTrue(manager().previewEnabled())
-    }
-
-    @Test
-    fun `applyPreview faerbt Knoten-Tasten wenn Preview an`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("abc")
-        val beforeA = m.let { baseLettersA(it) }
-        m.applyPreview(listOf('a'))
-        val afterA = baseLettersA(m)
-        // Hintergrund wurde auf einen GradientDrawable gesetzt (nicht mehr original).
-        assertTrue("Knoten-A Hintergrund muss gefaerbt sein",
-            afterA is android.graphics.drawable.GradientDrawable)
-        assertFalse(afterA === beforeA)
-    }
-
-    @Test
-    fun `applyPreview ohne Preview-Pref faerbt nichts`() {
-        prefs.edit().clear().apply()
-        val m = manager("abc")
-        val beforeA = baseLettersA(m)
-        m.applyPreview(listOf('a'))
-        assertEquals("ohne Pref darf der Hintergrund unangetastet bleiben",
-            beforeA, baseLettersA(m))
-    }
-
-    @Test
-    fun `clearPreview leert die Knoten-Hintergrundliste`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("abc")
-        m.applyPreview(listOf('a'))
-        assertTrue(nodeBackgroundsCount(m) > 0)
-        m.clearPreview()
-        assertEquals("clearPreview muss die Knoten-Liste leeren", 0, nodeBackgroundsCount(m))
-    }
-
-    @Test
-    fun `applyPreview in Passwort-Feld unterdrueckt`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("abc")
-        m.editorInfo = android.view.inputmethod.EditorInfo().apply {
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val beforeA = baseLettersA(m)
-        m.applyPreview(listOf('a'))
-        assertEquals("Passwort-Feld darf keine Preview faerben", beforeA, baseLettersA(m))
-    }
-
-    @Test
     fun `setEngine macht Engine fuer Scorer verfuegbar`() {
         val m = manager("abc")
         assertEquals(null, m.engine)
@@ -143,39 +88,6 @@ class SwipeManagerTest {
         m.startSwipe(10f, 10f)
         m.clearSwipeSamples()
         assertFalse(m.hasSamples())
-    }
-
-    @Test
-    fun `wasLikelyHit false vor erstem applySwipeLikely (keine Likely-Knoten gesetzt)`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE, true).apply()
-        val m = manager("abc")
-        m.setEngine(SuggestionEngine(listOf("abc" to 1000)))
-        assertFalse("vor erstem Likely-Lauf darf kein Treffer als likely gelten",
-            m.wasLikelyHit('a'))
-    }
-
-    @Test
-    fun `wasLikelyHit true nach setzen von Likely-Knoten (via applyPreview als Proxy)`() {
-        // applySwipeLikely berechnet Likely-Knoten aus der Swipe-Route; da deren
-        // Zentren-Auflösung in Robolectric kein echtes Window hat, setzen wir die
-        // Likely-Knoten hier ueber applyPreview (nutzt dasselbe previewNodes-Feld),
-        // um wasLikelyHit isoliert zu pruefen.
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("abc")
-        m.applyPreview(listOf('a', 'u'))
-        assertTrue(m.wasLikelyHit('a'))
-        assertTrue(m.wasLikelyHit('u'))
-        assertFalse(m.wasLikelyHit('b'))
-    }
-
-    @Test
-    fun `wasLikelyHit false nach clearPreview (Likely-Knoten entfernt)`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("abc")
-        m.applyPreview(listOf('a'))
-        assertTrue(m.wasLikelyHit('a'))
-        m.clearPreview()
-        assertFalse(m.wasLikelyHit('a'))
     }
 
     // ---------- Seeding / hasSwiped (Tap vs. Swipe) ----------
@@ -212,51 +124,115 @@ class SwipeManagerTest {
         assertFalse(m.hasSwiped())
     }
 
-    // ---------- Crash-Regression: Kanten-Overlay (EdgeOverlay) ----------
+    // ---------- v0.25: Feldwechsel, Guards des Move/Release-Pfads, Auto-Commit ----------
 
-    @Test
-    fun `applyPreview mit zwei Knoten stuerzt ohne angehaengten Container nicht ab`() {
-        // Dropbox-Crash: EdgeOverlay wurde mit null-Context bzw. in einen nicht
-        // angehaengten Container gezeichnet -> NullPointerException in View.<init>
-        // ("Context.getResources() on a null object reference"). Ohne Window
-        // (Robolectric) darf der Kanten-Pfad daher weder werfen noch die
-        // Knoten-Faerbung zerstoeren.
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("ab")
-        m.applyPreview(listOf('a', 'b'))
-        assertTrue("Knoten muessen trotz fehlendem Container gefaerbt sein",
-            baseLettersA(m) is android.graphics.drawable.GradientDrawable)
-        m.clearPreview()
+    private fun enableSwipe() {
+        prefs.edit().putBoolean(Prefs.KEY_SWIPE, true).commit()
+    }
+
+    private fun passwordInfo(): EditorInfo = EditorInfo().apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     }
 
     @Test
-    fun `clearPreview ist idempotent (kein Overlay zweimal entfernen)`() {
-        prefs.edit().putBoolean(com.piotv.keytab.Prefs.KEY_SWIPE_PREVIEW, true).apply()
-        val m = manager("ab")
-        m.applyPreview(listOf('a', 'b'))
-        m.clearPreview()
-        m.clearPreview()
-        assertEquals(0, nodeBackgroundsCount(m))
+    fun `swipeAllowedInField kombiniert Pref und Feldregel`() {
+        prefs.edit().clear().commit()
+        val m = manager("a")
+        assertFalse("Pref aus → nie erlaubt", m.swipeAllowedInField())
+
+        enableSwipe()
+        assertTrue("Normales Feld mit Pref: erlaubt", m.swipeAllowedInField())
+
+        m.editorInfo = passwordInfo()
+        assertFalse("Passwortfeld bleibt ausgeschlossen (N17)", m.swipeAllowedInField())
     }
 
-    private fun baseLettersA(m: SwipeManager): android.graphics.drawable.Drawable? {
-        val map = baseLettersMap(m)
-        val btn = map.entries.first { it.value == 'a' }.key
-        return btn.background
+    @Test
+    fun `setEditorInfo wechselt nur bei geaendertem Feld`() {
+        val m = manager("a")
+        val first = EditorInfo().apply { inputType = 7; imeOptions = 0 }
+        m.editorInfo = first
+        assertEquals(7, m.editorInfo?.inputType)
+
+        // identische Info: keine Neuvermessung; null-Uebergaenge ebenfalls symmetrisch.
+        m.editorInfo = first
+        m.editorInfo = null
+        assertNull(m.editorInfo)
+        m.editorInfo = null
+
+        val second = EditorInfo().apply { inputType = 9 }
+        m.editorInfo = second
+        assertEquals("Feldwechsel wird uebernommen", 9, m.editorInfo?.inputType)
     }
 
-    private fun nodeBackgroundsCount(m: SwipeManager): Int {
-        val field = SwipeManager::class.java.getDeclaredField("nodeBackgrounds")
-        field.isAccessible = true
-        @Suppress("UNCHECKED_CAST")
-        val list = field.get(m) as List<*>
-        return list.size
+    @Test
+    fun `startSwipe und Seeding unterdruecken im Passwortfeld`() {
+        enableSwipe()
+        val m = manager("a").apply { editorInfo = passwordInfo() }
+        m.startSwipe(10f, 10f)
+        assertFalse("Passwortfeld sammelt keine Samples", m.hasSamples())
+        m.seedFirstKey('a', 10f, 10f)
+        assertFalse(m.hasSamples())
+        assertFalse(m.hasSwiped())
     }
 
-    private fun baseLettersMap(m: SwipeManager): Map<Button, Char> {
-        val field = SwipeManager::class.java.getDeclaredField("baseLetters")
-        field.isAccessible = true
-        @Suppress("UNCHECKED_CAST")
-        return field.get(m) as Map<Button, Char>
+    @Test
+    fun `onSwipeMove waecht Start Distanz Tastentreffer und Tastenwechsel`() {
+        enableSwipe()
+        val m = manager("a") // ein Button, Zentrum (50,50) in Robolectric
+
+        // Ohne startSwipe gibt es keinen Startpunkt → null, kein Sample.
+        assertNull(m.onSwipeMove(50f, 50f))
+        assertFalse(m.hasSamples())
+
+        m.startSwipe(10f, 10f)
+        // Unter der Mindeststrecke (SWIPE_THRESHOLD_DP = 12 × density 1): kein Sample.
+        assertNull("unter der Mindeststrecke kein Zugangs-Sample", m.onSwipeMove(11f, 11f))
+        assertFalse(m.hasSamples())
+
+        // Deutlich ueber der Strecke, aber ausserhalb jeder Taste: null statt Buchstabe.
+        assertNull("ausserhalb aller Tasten kein Treffer", m.onSwipeMove(1000f, 1000f))
+        assertFalse(m.hasSwiped())
+
+        // Seed + Bewegung auf dieselbe Taste: gleiches lastKeyCenter → kein neues Sample.
+        m.seedFirstKey('a', 10f, 10f)
+        assertTrue(m.hasSamples())
+        assertNull("gleiche Taste zaehlt nicht als Tastenwechsel", m.onSwipeMove(50f, 50f))
+        assertFalse("ein reiner Tap bleibt ein Tap", m.hasSwiped())
+    }
+
+    @Test
+    fun `onSwipeRelease bleibt ohne Pref und ohne Samples leer`() {
+        enableSwipe()
+        val m = manager("a")
+        m.startSwipe(10f, 10f)
+        assertTrue(m.onSwipeRelease().isEmpty())
+
+        m.startSwipe(10f, 10f)
+        m.seedFirstKey('a', 10f, 10f)
+        prefs.edit().putBoolean(Prefs.KEY_SWIPE, false).commit()
+        assertTrue("ohne Swipe-Pref keine Kandidaten", m.onSwipeRelease().isEmpty())
+    }
+
+    @Test
+    fun `autoCommitCandidate entscheidet nach Schwelle und Abstand`() {
+        val m = manager("a")
+        assertNull("keine Kandidaten → kein Auto-Commit", m.autoCommitCandidate(emptyList()))
+
+        assertNull("Fallback-Score unter der Schwelle wird nicht committet",
+            m.autoCommitCandidate(listOf(SwipeScorer.Candidate("route", 0.01))))
+
+        assertEquals("eindeutiger starker Treffer wird committet",
+            "haus", m.autoCommitCandidate(listOf(SwipeScorer.Candidate("haus", 10.0))))
+
+        assertNull("knapper Vorsprung bleibt der Leiste ueberlassen",
+            m.autoCommitCandidate(listOf(
+                SwipeScorer.Candidate("haus", 10.0),
+                SwipeScorer.Candidate("hans", 9.0))))
+
+        assertEquals("klarer Vorsprung committet den besten Kandidaten",
+            "haus", m.autoCommitCandidate(listOf(
+                SwipeScorer.Candidate("haus", 10.0),
+                SwipeScorer.Candidate("hans", 5.0))))
     }
 }

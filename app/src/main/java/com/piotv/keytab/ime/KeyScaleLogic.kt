@@ -77,12 +77,31 @@ object KeyScaleLogic {
         //    (Nachbarn können selbst keinen Score haben — müssen trotzdem geprüft werden)
         val candidates = rel.keys + rel.keys.flatMap { neighborsOf(it) }
         for (c in candidates) {
-            if (out.containsKey(c)) continue
             val hotNeighborRel = neighborsOf(c).mapNotNull { rel[it] }
                 .filter { it >= p.midThreshold }
-                .maxOrNull() ?: continue
+                .maxOrNull()
+            if (out.containsKey(c) || hotNeighborRel == null) continue
             out[c] = if (hotNeighborRel >= p.hotThreshold) p.minNeighborScale
             else p.midNeighborScale
+        }
+        return out
+    }
+
+    /**
+     * Liefert nur die Buchstaben, deren effektive Skala sich gegenüber
+     * [previous] ändert. Ein fehlender Eintrag bedeutet neutral (1.0×).
+     *
+     * V0.16 (Performance): [DynamicKeyScaler] berührt so nur Tasten, deren
+     * Größe sich tatsächlich bewegt — statt bei jedem Tastendruck `scaleX`,
+     * `scaleY` und `weight` aller ~30 Buchstaben-Tasten neu zu setzen.
+     * Der Wert ist die Ziel-Skala (auch 1.0× für eine Zurücksetzung).
+     */
+    fun changedScales(previous: Map<Char, Float>, target: Map<Char, Float>): Map<Char, Float> {
+        val out = HashMap<Char, Float>()
+        for (c in (previous.keys + target.keys)) {
+            val p = previous[c] ?: 1f
+            val t = target[c] ?: 1f
+            if (p != t) out[c] = t
         }
         return out
     }

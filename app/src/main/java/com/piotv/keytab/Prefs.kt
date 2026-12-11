@@ -8,7 +8,7 @@ import android.content.SharedPreferences
  * die von mehreren Modulen geteilt werden ([MainActivity], [KeyTabImeService],
  * [FileManagerPanel], [ThemePrefs]).
  *
- * Zweck (Refactoring, siehe docs/REFACTORING_PLAN.md Phase 1): Die Datei beseitigt
+ * Zweck (Refactoring, Phase 1): Die Datei beseitigt
  * die duplizierte `PREFS = "keytab_prefs"`-Konstante, die zuvor in
  * [MainActivity] UND [KeyTabImeService] getrennt existierte und per
  * `MainActivity.PREFS`/`<eigene>.PREFS` gemischt verwendet wurde → Drift-Risiko.
@@ -20,10 +20,11 @@ import android.content.SharedPreferences
  * Methode, die den Dateinamen kennt.
  *
  * Theme-spezifische Keys bleiben in [com.piotv.keytab.ime.ThemePrefs]
- * (dark_mode, gradient_*, theme_dark_*, theme_light_*, gaming_*, theme_version).
- * Hinweis: Die Pref-Strings `gaming_*` bleiben aus Kompatibilität erhalten —
- * im Code/UI heißen die Felder inzwischen „Likely Highlighting"
- * ([com.piotv.keytab.ime.ThemePrefs.KEY_LIKELY]).
+ * (dark_mode, gradient_*, theme_dark_*, theme_light_*, likely, theme_version).
+ * Hinweis: Die alten on-disk-Namen aus Versionen ≤ v0.9.6 (`gaming_mode`,
+ * `gaming_effect`, `theme_*_gaming`) waren Fehlbenennungen — gemeint war immer
+ * die Hervorhebung der wahrscheinlichsten nächsten Taste. Sie werden beim Lesen
+ * umbenannt ([com.piotv.keytab.ime.ThemePrefs.migrateLegacyNames]).
  */
 object Prefs {
 
@@ -44,17 +45,21 @@ object Prefs {
     /** Optionale Zahlenreihe an/aus. */
     const val KEY_NUM_ROW = "num_row"
 
-    /** Terminal-Tab sichtbar an/aus. */
-    const val KEY_TERM_TAB = "term_tab_enabled"
+    /**
+     * Wortvorhersage-Leiste an/aus (Config-Key `suggestions`, Pref `suggestions_enabled`).
+     */
+    const val KEY_SUGGESTIONS = "suggestions_enabled"
 
-    /** Clipboard-Tab sichtbar an/aus. */
+    // ---------- Tab-Konstanten ----------
+    /**
+     * Clipboard-Tab sichtbar an/aus.
+     */
     const val KEY_CLIP_TAB = "clip_tab_enabled"
 
-    /** Snippet-Tab sichtbar an/aus (benannte Befehle/Snippets). */
+    /**
+     * Snippet-Tab sichtbar an/aus (benannte Befehle/Snippets).
+     */
     const val KEY_SNIPPET_TAB = "snippet_tab_enabled"
-
-        /** Wortvorhersage-Leiste an/aus. */
-    const val KEY_SUGGESTIONS = "suggestions_enabled"
 
     /**
      * Snippet-History für die Vorschlags-Leiste: bis zu 3 zuletzt eingefügte
@@ -63,16 +68,6 @@ object Prefs {
      * SuggestionEngine.recordRecent / recentSnippets.
      */
     const val KEY_RECENT_SNIPPETS = "recent_snippets"
-
-    /** Auto-Korrektur an/aus. */
-    const val KEY_AUTOCORRECT = "autocorrect_enabled"
-
-    /**
-     * Emoji-Vorschläge (optional, Default **aus**): hängt thematisch passende
-     * Emojis hinten an die Wortvorschläge an (max. 2 der 3 Slots).
-     * Logik: [com.piotv.keytab.ime.EmojiModule].
-     */
-    const val KEY_EMOJI_SUGGESTIONS = "emoji_suggestions_enabled"
 
     /** Dynamische Tastengröße an/aus. */
     const val KEY_DYNAMIC_KEYS = "dynamic_keys_enabled"
@@ -84,14 +79,6 @@ object Prefs {
      * Logik: [com.piotv.keytab.ime.SwipePathLogic] + [com.piotv.keytab.ime.SwipeScorer].
      */
     const val KEY_SWIPE = "swipe_enabled"
-
-    /**
-     * Schaltplan-Preview an/aus (Default **aus**): die wahrscheinlichen Folge-
-     * Tasten des aktuell getippten Worts werden als verbundener Pfad sichtbar
-     * (passiv). Setzt [KEY_SWIPE] oder [KEY_DYNAMIC_KEYS] voraus (beide nutzen
-     * die Prognose-Scores). Siehe `docs/SWIPE_PLAN.md`.
-     */
-    const val KEY_SWIPE_PREVIEW = "swipe_preview_enabled"
 
     /** Aktive Tastatur-Sprache (ISO-Code, z. B. "de", "en"). */
     const val KEY_LANGUAGE = "language"
@@ -107,4 +94,13 @@ object Prefs {
     const val FILL_FIT = "fit"
     const val FILL_COVER = "cover"
     const val FILL_STRETCH = "stretch"
+
+    /**
+     * In-App-Broadcast: Das gelernte Wörterbuch wurde außerhalb der IME neu
+     * geschrieben (cleanupLearnedDictionary in [MainActivity]). Der laufende
+     * IME-Service lädt daraufhin den User-Dict-Teil seiner Engine aus den
+     * Prefs neu — sonst persistiert seine In-Memory-Engine beim nächsten
+     * gelernten Wort den alten Stand zurück (S1: Cleanup-Race).
+     */
+    const val ACTION_USER_DICT_CLEANED = "com.piotv.keytab.action.USER_DICT_CLEANED"
 }

@@ -96,11 +96,14 @@ class ThemePrefsTest {
     }
 
     @Test
-    fun `gradientMode faellt auf top_down zurueck`() {
-        assertEquals(ThemePrefs.GRADIENT_TOP_DOWN, ThemePrefs.gradientMode(prefs, true))
+    fun `gradientMode faellt auf die Standard-Vorgaben zurueck`() {
+        // Nutzer-Standard (keytab_config.txt, 2026-09-28): dunkel `invert`,
+        // hell `top_down`.
+        assertEquals(ThemePrefs.GRADIENT_INVERT, ThemePrefs.gradientMode(prefs, true))
+        assertEquals(ThemePrefs.GRADIENT_TOP_DOWN, ThemePrefs.gradientMode(prefs, false))
         prefs.edit().putString(ThemePrefs.KEY_GRADIENT_MODE,
             ThemePrefs.GRADIENT_RADIAL).commit()
-        assertEquals(ThemePrefs.GRADIENT_RADIAL, ThemePrefs.gradientMode(prefs, true))
+        assertEquals("legacy greift", ThemePrefs.GRADIENT_RADIAL, ThemePrefs.gradientMode(prefs, true))
     }
 
     @Test
@@ -144,6 +147,16 @@ class ThemePrefsTest {
     }
 
     @Test
+    fun `importColors schreibt bei Typfehler nichts (kein Halb-Import)`() {
+        ThemePrefs.setColor(prefs, true, ThemePrefs.KIND_BG, 123)
+        val before = prefs.all
+        // "dark"."bg" ist ein String statt einer Zahl → getInt wirft mitten im Parse.
+        val json = """{"dark":{"bg":"kein-int"},"light":{"key":456}}"""
+        assertFalse(ThemePrefs.importColors(prefs, json))
+        assertEquals("Prefs bleiben unveraendert", before, prefs.all)
+    }
+
+    @Test
     fun `resetAll entfernt alle Overrides`() {
         ThemePrefs.setColor(prefs, true, ThemePrefs.KIND_BG, 1)
         ThemePrefs.setColor(prefs, false, ThemePrefs.KIND_KEY, 2)
@@ -157,8 +170,61 @@ class ThemePrefsTest {
     }
 
     @Test
-    fun `Likely-Defaults sind aus-an`() {
+    fun `Likely-Default ist an`() {
+        // Nutzer-Standard (keytab_config.txt, 2026-09-28): `likely = true`.
+        assertTrue(ThemePrefs.likelyHighlighting(prefs))
+    }
+
+    @Test
+    fun `Legacy-Key gaming_mode wird nach likely migriert`() {
+        prefs.edit().putBoolean("gaming_mode", false).apply()
         assertFalse(ThemePrefs.likelyHighlighting(prefs))
-        assertTrue(ThemePrefs.likelyEffect(prefs))
+        assertFalse("Legacy-Key wird entfernt", prefs.contains("gaming_mode"))
+        assertTrue("Wert landet unter dem neuen Key", prefs.contains(ThemePrefs.KEY_LIKELY))
+    }
+
+    @Test
+    fun `alte gaming-on-disk-Namen werden vollstaendig migriert`() {
+        // Versionen ≤ v0.9.6 speicherten Schalter, Effekt-Rest und Likely-Farbe
+        // unter „gaming"-Namen (Fehlbenennung, umbenannt am 15.09.2026).
+        prefs.edit()
+            .putBoolean("gaming_mode", false)
+            .putBoolean("gaming_effect", true)
+            .putInt("theme_dark_gaming", 0xFF00FF00.toInt())
+            .putInt("theme_light_gaming", 0xFF0000FF.toInt())
+            .commit()
+
+        assertFalse("Schalter-Wert wandert mit", ThemePrefs.likelyHighlighting(prefs))
+
+        assertTrue(prefs.contains(ThemePrefs.KEY_LIKELY))
+        assertFalse("gaming_mode ist weg", prefs.contains("gaming_mode"))
+        assertFalse("gaming_effect ist weg", prefs.contains("gaming_effect"))
+        assertEquals("Farbe bleibt erhalten (dark)", 0xFF00FF00.toInt(),
+            ThemePrefs.getColor(prefs, true, ThemePrefs.KIND_LIKELY, 0))
+        assertEquals("Farbe bleibt erhalten (light)", 0xFF0000FF.toInt(),
+            ThemePrefs.getColor(prefs, false, ThemePrefs.KIND_LIKELY, 0))
+        assertTrue(prefs.contains(ThemePrefs.colorKey(true, ThemePrefs.KIND_LIKELY)))
+        assertTrue(prefs.contains(ThemePrefs.colorKey(false, ThemePrefs.KIND_LIKELY)))
+        assertFalse(prefs.contains("theme_dark_gaming"))
+        assertFalse(prefs.contains("theme_light_gaming"))
+    }
+
+    @Test
+    fun `alte Likely-Farbe wird auch ohne Migration gelesen`() {
+        // Reiner Lese-Fallback (Stufen-Fallback wie beim Verlauf): der Getter
+        // schreibt nicht, aber die Farbe darf nicht verloren gehen.
+        prefs.edit().putInt("theme_dark_gaming", 0xFF112233.toInt()).commit()
+        assertEquals(0xFF112233.toInt(),
+            ThemePrefs.getColor(prefs, true, ThemePrefs.KIND_LIKELY, 0))
+    }
+
+    @Test
+    fun `importColors liest den alten JSON-Schluessel gaming`() {
+        val json = """{"dark":{"gaming":123},"light":{"likely":456}}"""
+        assertTrue(ThemePrefs.importColors(prefs, json))
+        assertEquals("alter Export-Schluessel", 123,
+            ThemePrefs.getColor(prefs, true, ThemePrefs.KIND_LIKELY, 0))
+        assertEquals("neuer Export-Schluessel", 456,
+            ThemePrefs.getColor(prefs, false, ThemePrefs.KIND_LIKELY, 0))
     }
 }

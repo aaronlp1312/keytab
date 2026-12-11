@@ -31,6 +31,7 @@ class SnippetPanel(
 
     private companion object {
         const val FILE_NAME = "keytab_snippets.txt"
+        const val MAX_DERIVED_NAME_LENGTH = 40
         val DEFAULTS = listOf(
             "git status" to "git status",
             "git log" to "git log --oneline -10",
@@ -81,15 +82,16 @@ class SnippetPanel(
         ).apply()
     }
 
-    /** Parst "name = text"-Zeilen; '#' Kommentare und Leerzeilen werden ignoriert. */
+    /** Parst "name = text"-Zeilen; '#' Kommentare und Leerzeilen werden ignoriert.
+     *  Ein escapetes `\#` ist Text, kein Kommentar (siehe [SnippetFormat]). */
     private fun parse(text: String): List<Snippet> = buildList {
         for (raw in text.lines()) {
-            val line = raw.substringBefore('#').trim()
-            if (line.isEmpty()) continue
+            val comment = SnippetFormat.commentStart(raw)
+            val line = (if (comment >= 0) raw.substring(0, comment) else raw).trim()
             val idx = line.indexOf('=')
-            if (idx <= 0) continue
+            if (line.isEmpty() || idx <= 0) continue
             val name = line.substring(0, idx).trim()
-            val value = line.substring(idx + 1).trim().replace("\\n", "\n")
+            val value = SnippetFormat.unescapeValue(line.substring(idx + 1).trim())
             if (name.isNotEmpty() && value.isNotEmpty()) add(Snippet(name, value))
         }
     }
@@ -125,17 +127,23 @@ class SnippetPanel(
     fun addFromClipboard(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        // Größen-Gate: ein riesiger Clipboard-Text würde als eine Zeile in
+        // keytab_snippets.txt landen (siehe [TextEditLogic]).
+        if (TextEditLogic.exceedsStoredTextLimit(clean)) {
+            Toast.makeText(context, R.string.snip_from_clip_too_large, Toast.LENGTH_SHORT).show()
+            return
+        }
         val normalized = clean.replace("\\n", "\n")
         val firstPart = normalized.lineSequence()
             .map(String::trim)
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
-            .take(40)
+            .take(MAX_DERIVED_NAME_LENGTH)
             .replace('=', '-')
             .replace('#', '-')
             .trim()
         val name = firstPart.ifEmpty { "clip_${System.currentTimeMillis()}" }
-        val escaped = clean.replace("\\", "\\\\").replace("\n", "\\n")
+        val escaped = SnippetFormat.escapeValue(clean)
         appendAsync("$name = $escaped")
         Toast.makeText(context, R.string.snip_added_from_clip, Toast.LENGTH_SHORT).show()
     }
@@ -152,15 +160,4 @@ class SnippetPanel(
         }
     }
 
-    /** Datei komplett überschreiben und Liste neu laden. */
-    private fun writeAsync(content: String) {
-        ioExecutor.execute {
-            runCatching {
-                val f = file()
-                f.parentFile?.mkdirs()
-                f.writeText(content)
-            }
-            lastRoot?.let { root -> mainHandler.post { onSelected(root) } }
-        }
-    }
 }

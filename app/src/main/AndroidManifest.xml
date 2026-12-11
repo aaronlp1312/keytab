@@ -1,26 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Dateimanager-Tab + eigenes Hintergrundbild — bewusst minimal gehalten
          (Feature → Permission):
-         - READ_EXTERNAL_STORAGE: Dateibrowser auf Android ≤ 12 (API 24–32).
-         - READ_MEDIA_IMAGES: Bilder browsen + Hintergrundbild der Themen-
-           Einstellungen decodieren (Android 13+).
+         - READ_EXTERNAL_STORAGE: Dateibrowser-Fallback auf Android ≤ 12 (API 24–32).
+         - READ_MEDIA_IMAGES: Bilder browsen im Fallback (Android 13+) — das
+           Hintergrundbild der Theme-Einstellungen läuft über den System-Foto-Picker
+           (ActivityResultContracts.PickVisualMedia) und braucht keine
+           Berechtigung.
+         - READ_MEDIA_VISUAL_USER_SELECTED: Android 14+ „nur ausgewählte Bilder“
+           (Teilzugriff) — der Zugriff wird dann als solcher angezeigt.
+         - Kein Prompt beim App-Start: die Berechtigungen werden gezielt über
+           „Grant file access“ in den Einstellungen angefragt (ein IME kann den
+           System-Dialog nicht selbst zeigen). Tippen funktioniert ohne Zugriff
+           vollständig — ohne Berechtigung listet der Files-Tab nur Ordner.
          - READ_MEDIA_AUDIO/READ_MEDIA_VIDEO wurden am 2026-09-22 entfernt: kein
            Codepfad liest Audio- oder Videodaten; für den Dateibrowser genügt der
            Name/Pfad einer Datei. Nicht lesbare Medien zeigen weiter den
            "fm_no_storage_access"-Hinweis.
-         - MANAGE_EXTERNAL_STORAGE: bewusst nicht (Play-/F-Droid-Blocker, viel zu
-           breit) — siehe Roadmap. -->
+         - Seit v0.24 ersetzt der SAF-Ordnerzugriff (ACTION_OPEN_DOCUMENT_TREE,
+           Storage Access Framework) den früheren MANAGE_EXTERNAL_STORAGE-Eintrag:
+           der Nutzer wählt einen Ordner-Baum, der Files-Tab listet darin **alle**
+           Dateitypen; kein All-files-System-Screen, keine Scoped-Storage-Ausnahme
+           mehr nötig. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- Android 14+: selected-photo access is the least-privilege image picker. -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
+    <!-- SAF-Ordnerzugriff (v0.24) statt All-files access: der Nutzer wählt in
+         der Ordnerwahl (ACTION_OPEN_DOCUMENT_TREE) einen Baum; der Files-Tab
+         listet darin jeden Dateityp über DocumentsContract. Keine
+         System-Berechtigung im Manifest, kein Scoped-Storage-Lint-Ausnahme,
+         jederzeit im System-UI widerrufbar. Der frühere MANAGE_EXTERNAL_STORAGE-
+         Eintrag (v0.19–v0.23) ist entfallen. -->
+
+    <!-- `requestLegacyExternalStorage` wirkt ausschließlich auf Android 10 (API 29):
+         dort bekommt der Dateibrowser über den Legacy-Pfad Zugriff auf den externen
+         Speicher. Ab API 30 ist das Attribut wirkungslos (Scoped Storage). -->
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"

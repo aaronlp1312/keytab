@@ -35,7 +35,7 @@ class KeyboardBinderTest {
 
     private class FakeHost(val ctx: Context, val popup: LetterPopup) : KeyboardInputHost {
         override val context: Context get() = ctx
-        override fun hideKeyboard() {}
+        override fun hideKeyboard() = Unit
         override val letterPopup: LetterPopup get() = popup
         override val longPressHandler = Handler(Looper.getMainLooper())
         var router: InputRouter? = null
@@ -47,11 +47,11 @@ class KeyboardBinderTest {
         var root: View? = null
         override val keyboardRoot get() = root
         val commits = mutableListOf<String>()
-        override fun haptic() {}
+        override fun haptic() = Unit
         override fun commitText(text: String) { commits += text }
         var deletedWords = 0
         override fun deleteLastWord() { deletedWords++ }
-        override fun openSettings() {}
+        override fun openSettings() = Unit
         var shifted = false
         var caps = false
         override fun isShifted() = shifted
@@ -64,7 +64,8 @@ class KeyboardBinderTest {
         var shiftVisual = 0
         override fun applyLetterCase(root: View?) { letterCase++ }
         override fun updateShiftVisual(root: View?) { shiftVisual++ }
-        override val letterExtras: Map<Char, List<String>> = mapOf('a' to listOf("\u00E4"))
+        override val letterExtras: Map<Char, List<String>> =
+            mapOf('a' to listOf("\u00E4", "\u00E0"), 'A' to listOf("\u00C4", "\u00C0"))
     }
 
     private class FakeRouterTarget : InputTarget {
@@ -72,8 +73,8 @@ class KeyboardBinderTest {
         override fun insert(text: String) { ops += "ins:$text" }
         override fun deleteBackspace() { ops += "del" }
         override fun deleteWord() { ops += "delWord" }
-        override fun deleteBefore(count: Int) {}
-        override fun deleteBeforeKeys(count: Int) {}
+        override fun deleteBefore(count: Int) = Unit
+        override fun deleteBeforeKeys(count: Int) = Unit
         override fun textBefore(count: Int) = ""
         override fun onEnter() { ops += "enter" }
         override fun onTab() { ops += "tab" }
@@ -87,46 +88,48 @@ class KeyboardBinderTest {
 
     private class FakeTabHost(val ctx: Context, popup: LetterPopup) : TabHost {
         override val context: Context get() = ctx
-        override fun hideKeyboard() {}
+        override fun hideKeyboard() = Unit
         override val inputRouter: InputRouter? = null
         override val letterPopup: LetterPopup = popup
         override val fileManagerPanel: FileManagerPanel? = null
         override val clipboardPanel: ClipboardPanel? = null
         override val snippetPanel: SnippetPanel? = null
+        override val editorPanel: EditorPanel? = null
+        override fun refreshEditorBadge() = Unit
     }
 
     private class FakeThemeHost(val ctx: Context, popup: LetterPopup) : ThemeHost {
         override val context: Context get() = ctx
-        override fun hideKeyboard() {}
+        override fun hideKeyboard() = Unit
         override fun isDarkMode() = true
         override fun rebuildInputView(): View = View(ctx)
-        override fun setInputView(view: View) {}
+        override fun setInputView(view: View) = Unit
         override val keyboardRoot: View? = null
         override val longPressHandler = Handler(Looper.getMainLooper())
         override val letterPopup: LetterPopup = popup
-        override fun haptic() {}
+        override fun haptic() = Unit
     }
 
     private class FakeSuggHost(val ctx: Context) : SuggestionHost {
         override val context: Context get() = ctx
-        override fun hideKeyboard() {}
+        override fun hideKeyboard() = Unit
         override val predictionManager: WordPredictionManager? = null
         override val keyScaler: DynamicKeyScaler? = null
         override val baseLetters = mutableMapOf<android.widget.Button, Char>()
         override val keyboardRoot: View? = null
         override fun isDarkMode() = true
-        override fun haptic() {}
+        override fun haptic() = Unit
         override fun isShifted() = false
         override fun isCapsLock() = false
-        override fun isEditorOrTerminalTab() = false
-        override fun consumeSingleShift() {}
+        override fun isEditorTab() = false
+        override fun consumeSingleShift() = Unit
     }
 
     @Before
     fun setUp() {
         host = FakeHost(app,
             LetterPopup(Robolectric.buildService(KeyTabImeService::class.java).get()))
-        host.router = InputRouter(FakeRouterTarget(), FakeRouterTarget(), FakeRouterTarget())
+        host.router = InputRouter(FakeRouterTarget(), FakeRouterTarget())
         root = LayoutInflater.from(ContextThemeWrapper(app, R.style.Theme_KeyTab))
             .inflate(R.layout.keyboard_view, null)
         host.root = root
@@ -135,7 +138,7 @@ class KeyboardBinderTest {
             TabController(FakeTabHost(app, popup)),
             ThemeController(FakeThemeHost(app, popup)),
             SuggestionController(FakeSuggHost(app)),
-            null, null)
+            KeyboardBinder.Managers(null, null))
         binder.hook(root)
     }
 
@@ -180,13 +183,27 @@ class KeyboardBinderTest {
     }
 
     @Test
-    fun `Eszett mit Shift wird zu ẞ (Sonderfall ohne uppercaseChar)`() {
+    fun `Eszett hat keine eigene Taste mehr, bleibt aber ueber s erreichbar`() {
+        assertTrue("keine ß-Taste mehr im Layout",
+            host.baseLetters.values.none { it == '\u00DF' })
+        val sReihe = Languages.de.letterExtras(Languages.basePunctuation)['s'].orEmpty()
+        assertTrue("ß muss in der Long-Press-Reihe der s-Taste stehen (ist $sReihe)",
+            sReihe.contains("ß"))
+    }
+
+    @Test
+    fun `Shift aendert die Sonderzeichen-Hinweise nicht`() {
+        // Die Fake-Reihe führt bewusst einen Großbuchstaben-Eintrag ('A' → "Ä"),
+        // wie es die echten Sprachdaten vor v0.20 taten.
         host.shifted = true
-        val btn = try { letterButton('\u00DF'); throw AssertionError("unreachable") }
+        binder.applyLetterCase(root)
+        val btn = try { letterButton('a'); throw AssertionError("unreachable") }
         catch (f: Found) { f.b }
-        touch(btn, MotionEvent.ACTION_DOWN)
-        touch(btn, MotionEvent.ACTION_UP)
-        assertEquals(listOf("\u1E9E"), host.commits)
+        val text = btn.text.toString()
+        assertTrue("Hauptbuchstabe wird groß (ist '$text')", text.startsWith("A"))
+        assertTrue("Hinweis bleibt die Kleinbuchstaben-Reihe (ist '$text')",
+            text.contains("ä"))
+        assertTrue("kein Großbuchstaben-Hinweis (ist '$text')", !text.contains("Ä"))
     }
 
     @Test
